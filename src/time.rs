@@ -2,9 +2,37 @@
 
 use std::time::Duration;
 
+use jiff::Timestamp;
+
 /// Local time with the time zone abbreviation and UTC offset, e.g.
 /// `1970-01-01 12:00:00 UTC +00:00`.
 pub const TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S %Z %:z";
+
+/// The instant of a time written with [`TIME_FORMAT`], or `None` if `s` is not
+/// such a time.
+///
+/// The time zone abbreviation is skipped, since the UTC offset fixes the
+/// instant, and words after the offset are ignored.
+///
+/// # Examples
+/// ```
+/// use planetes_ext::time::parse_time;
+///
+/// let t = parse_time("1970-01-01 12:00:00 UTC +00:00").unwrap();
+/// assert_eq!(t.as_second(), 43_200);
+/// assert_eq!(parse_time("1970-01-01 20:00:00 CST +08:00"), Some(t));
+/// assert_eq!(parse_time("1970-01-01 12:00:00"), None);
+/// ```
+#[must_use]
+pub fn parse_time(s: &str) -> Option<Timestamp> {
+    let words: Vec<&str> = s.split_whitespace().collect();
+    let [date, time, _, offset, ..] = words.as_slice() else {
+        return None;
+    };
+    jiff::fmt::strtime::parse("%Y-%m-%d %H:%M:%S %:z", format!("{date} {time} {offset}"))
+        .and_then(|t| t.to_timestamp())
+        .ok()
+}
 
 /// Formats a [`Duration`] as a compact human-readable string.
 ///
@@ -53,8 +81,11 @@ pub fn format_duration(d: Duration) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::format_duration;
+    use super::TIME_FORMAT;
+    use super::{format_duration, parse_time};
     use std::time::Duration;
+
+    use jiff::{Timestamp, ZonedDateTime};
 
     #[test]
     fn test_zero() {
@@ -98,5 +129,31 @@ mod tests {
             format_duration(Duration::from_secs(2 * 86_400 + 3 * 3600 + 4 * 60 + 5)),
             "2d 3h 4m 5s"
         );
+    }
+
+    #[test]
+    fn test_parse_time_round_trip() {
+        let now = ZonedDateTime::now();
+        let text = now.strftime(TIME_FORMAT).to_string();
+        assert_eq!(
+            parse_time(&text).map(Timestamp::as_second),
+            Some(now.timestamp().as_second())
+        );
+    }
+
+    #[test]
+    fn test_parse_time_ignores_trailing_words() {
+        assert_eq!(
+            parse_time("1970-01-01 12:00:00 UTC +00:00 (pid 42)"),
+            parse_time("1970-01-01 12:00:00 UTC +00:00")
+        );
+    }
+
+    #[test]
+    fn test_parse_time_rejects_other_text() {
+        assert_eq!(parse_time(""), None);
+        assert_eq!(parse_time("?"), None);
+        assert_eq!(parse_time("1970-01-01 12:00:00 UTC"), None);
+        assert_eq!(parse_time("1970-13-01 12:00:00 UTC +00:00"), None);
     }
 }
