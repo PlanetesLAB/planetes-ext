@@ -1,4 +1,5 @@
 #![doc(
+    html_root_url = "https://docs.planeteslab.org/planetes-ext/",
     html_logo_url = "https://raw.githubusercontent.com/PlanetesLAB/release-workflows/refs/heads/main/rustdoc-logo.jpg"
 )]
 #![allow(clippy::many_single_char_names)]

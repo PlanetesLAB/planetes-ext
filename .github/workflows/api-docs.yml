@@ -19,6 +19,7 @@ jobs:
       package: planetes-ext
       path: planetes-ext
       worker: planetes-ext-api-docs
+      all-features: true
       cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
     secrets:
       DEPS_TOKEN: ${{ secrets.DEPS_TOKEN }}
