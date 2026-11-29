@@ -5,6 +5,7 @@ edition = "2024"
 description = "Useful extensions for types, arrays and other helper functions for PlanetesLAB projects."
 license = "MIT"
 repository = "https://github.com/PlanetesLAB/planetes-ext"
+documentation = "https://docs.planeteslab.org/planetes-ext/"
 
 [dependencies]
 codata = "0.2.2"
