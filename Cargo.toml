@@ -14,8 +14,10 @@ ndarray = "0.17.2"
 num-complex = { version = "0.4.6", optional = true }
 num-traits = "0.2.19"
 serde = { version = "1.0.229", features = ["derive"], optional = true }
+statrs = { version = "0.19.1", default-features = false, optional = true }
 
 [features]
 default = []
 complex = ["num-complex"]
 serde = ["dep:serde"]
+special = ["dep:statrs"]
