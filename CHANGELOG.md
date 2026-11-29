@@ -2,11 +2,23 @@
 
 All notable changes to `planetes-ext` are documented in this file.
 
-## [Unreleased]
+## [1.11.0] - 2026-11-29
+
+### Added
+
+- **Legendre functions (`special::legendre`):** `lpn(n, x)` gives the Legendre polynomials $P_{k}(x)$ and their derivatives for $k = 0, \dots, n$, and `lpmns(m, n, x)` gives the associated Legendre functions $P_{k}^{m}(x)$ and their derivatives (Ferrers definition, without the Condon-Shortley phase), following Zhang & Jin (1996). `lpmns` returns `LegendreError::UnsupportedOrder(m)` at $|x| = 1$ for $m > 2$.
+- **Confluent hypergeometric function (`special::hypergeometric`):** `confluent_hypergeometric(a, b, x)`, Kummer's $M(a, b, x)$, following Zhang & Jin (1996). Behind the new `special` feature.
+- **Timestamp parsing (`time`):** `parse_time`, the inverse of `TIME_FORMAT`, returning the instant as a `jiff::Timestamp` (the zone abbreviation is skipped and words after the UTC offset are ignored).
+- New optional dependency: `statrs` (`0.19.1`, without default features), enabled by the `special` feature.
+
+### Changed
+
+- **`expint` moved to `special::exponential::expint`** (previously `special::expint`). Callers must update the import path.
 
 ### Documentation
 
 - Added a docs CI workflow publishing the API docs at <https://docs.planeteslab.org/planetes-ext/>, set the crate `documentation` URL and `html_root_url`, so dependent crates link to them.
+- Added this changelog.
 
 ## [1.10.1] - 2026-11-26
 
