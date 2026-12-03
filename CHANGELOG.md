@@ -2,6 +2,16 @@
 
 All notable changes to `planetes-ext` are documented in this file.
 
+## [1.12.0] - 2026-12-03
+
+### Added
+
+- `io::skip_line` advances a `BufRead` reader by one line. It clears and reuses a caller-provided `String`, which holds the consumed line after the call.
+
+### Changed
+
+- Raised the `jiff` requirement from `1.0.3` to `1.1.0`.
+
 ## [1.11.0] - 2026-11-29
 
 ### Added
