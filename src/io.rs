@@ -19,3 +19,14 @@ pub fn load_file_as_str<P: AsRef<Path>>(path: P) -> Result<Vec<String>, Error> {
     let reader = BufReader::new(file);
     reader.lines().collect()
 }
+
+/// Reads and discards one line from a [`BufRead`] reader.
+///
+/// The consumed line remains in `buf`, which is cleared before reading.
+/// # Errors
+/// Returns an error if the reader fails to read a line.
+pub fn skip_line<R: BufRead>(reader: &mut R, buf: &mut String) -> Result<(), Error> {
+    buf.clear();
+    reader.read_line(buf)?;
+    Ok(())
+}
