@@ -2,6 +2,12 @@
 
 All notable changes to `planetes-ext` are documented in this file.
 
+## [1.13.0] - 2026-12-04
+
+### Added
+
+- `Progress::every_percent(percent)` prints a line each time the finished items cross a multiple of `percent`% of the total, and when the last item finishes, without heartbeat lines, so that the number of lines is fixed whatever the run time.
+
 ## [1.12.0] - 2026-12-03
 
 ### Added
