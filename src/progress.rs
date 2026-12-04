@@ -317,11 +317,7 @@ impl Throttle {
 ///
 /// The reporting thread runs inside [`thread::scope`] and stops cleanly even
 /// if `run` panics.
-pub fn report_while<T>(
-    interval: Duration,
-    report: impl Fn() + Sync,
-    run: impl FnOnce() -> T,
-) -> T {
+pub fn report_while<T>(interval: Duration, report: impl Fn() + Sync, run: impl FnOnce() -> T) -> T {
     report();
     let result = thread::scope(|scope| {
         let (stop, receiver) = mpsc::channel::<()>();
@@ -344,7 +340,9 @@ pub fn report_while<T>(
 ///
 /// By default, lines are printed only on a [`DEFAULT_HEARTBEAT`] interval with
 /// un-abbreviated counts so quick calls stay quiet. Use [`Progress::every`] to
-/// also print every `n` finished items, [`Progress::compact_counts`] for
+/// also print every `n` finished items, [`Progress::every_percent`] to print at
+/// fixed fractions of the total instead of on a heartbeat,
+/// [`Progress::compact_counts`] for
 /// `k`/`M` abbreviations, and [`Progress::resumed`] when continuing a previous
 /// run.
 #[derive(Debug)]
@@ -354,6 +352,7 @@ pub struct Progress {
     counter: Counter,
     throttle: Throttle,
     compact_counts: bool,
+    last_line: bool,
 }
 
 impl Progress {
@@ -382,6 +381,7 @@ impl Progress {
             counter: Counter::with_work(total, work),
             throttle: Throttle::heartbeat(DEFAULT_HEARTBEAT),
             compact_counts: false,
+            last_line: false,
         }
     }
 
@@ -389,6 +389,17 @@ impl Progress {
     #[must_use]
     pub fn every(mut self, every: usize) -> Self {
         self.throttle = self.throttle.every(every);
+        self
+    }
+
+    /// Prints a line each time finished items cross a multiple of `percent`% of
+    /// the total, and when the last item finishes, instead of on a heartbeat.
+    /// The number of lines is then fixed by `percent`, whatever the run time.
+    #[must_use]
+    pub fn every_percent(mut self, percent: usize) -> Self {
+        let step = (self.counter.total * percent).div_ceil(100);
+        self.throttle = self.throttle.every(step).with_heartbeat(Duration::ZERO);
+        self.last_line = true;
         self
     }
 
@@ -422,7 +433,7 @@ impl Progress {
         let before = self.counter.finished.fetch_add(finished, Ordering::Relaxed);
         let after = before + finished;
         let elapsed = self.counter.start.elapsed();
-        if !self.throttle.check(before, after, elapsed) {
+        if !self.due(before, after, elapsed) {
             return;
         }
         let snap = Snapshot {
@@ -434,6 +445,13 @@ impl Progress {
             elapsed,
         };
         println!("{}", self.format_line(snap));
+    }
+
+    /// Whether a line is due when finished items go from `before` to `after`.
+    #[inline]
+    fn due(&self, before: usize, after: usize, elapsed: Duration) -> bool {
+        self.throttle.check(before, after, elapsed)
+            || self.last_line && before < self.counter.total && after >= self.counter.total
     }
 
     /// Records `n` completed items (one work unit each), printing a line if
@@ -566,6 +584,21 @@ mod tests {
 
     use super::{Counter, Progress, Snapshot, Throttle};
     use super::{format_count, format_eta, report_while};
+
+    #[test]
+    fn test_every_percent() {
+        let due = |total: usize| -> Vec<usize> {
+            let progress = Progress::new("test", "items", total).every_percent(10);
+            (0..total)
+                .filter(|&before| progress.due(before, before + 1, Duration::from_hours(1)))
+                .map(|before| before + 1)
+                .collect()
+        };
+        assert_eq!(due(300), [30, 60, 90, 120, 150, 180, 210, 240, 270, 300]);
+        // A step of 31 items; the last item still prints a line.
+        assert_eq!(due(301), [31, 62, 93, 124, 155, 186, 217, 248, 279, 301]);
+        assert_eq!(due(5), [1, 2, 3, 4, 5]);
+    }
 
     #[test]
     fn test_format_count() {
