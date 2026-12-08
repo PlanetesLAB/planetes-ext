@@ -934,6 +934,178 @@ pub fn upper_bound_index(val: f64, array: &[f64]) -> usize {
     array.partition_point(|&x| x <= val) - 1
 }
 
+/// Scaling factor converting median absolute deviation to Gaussian standard
+/// deviation, $1 / \Phi^{-1}(3/4)$.
+const MAD_TO_STD: f64 = 1.482_602_218_505_602;
+
+/// Neumaier compensated floating-point accumulator.
+///
+/// Tracks a running round-off correction so small terms are preserved when
+/// added to a larger partial sum or when opposite-sign terms cancel.
+///
+/// # Examples
+/// ```
+/// use planetes_ext::arrays::CompensatedSum;
+///
+/// let mut acc = CompensatedSum::new();
+/// acc.add(1.0);
+/// acc.add(1e100);
+/// acc.add(1.0);
+/// acc.add(-1e100);
+/// assert_eq!(acc.total(), 2.0);
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CompensatedSum {
+    sum: f64,
+    correction: f64,
+}
+
+impl CompensatedSum {
+    /// Creates an accumulator initialized to zero.
+    #[must_use]
+    #[inline]
+    pub const fn new() -> Self {
+        Self {
+            sum: 0.0,
+            correction: 0.0,
+        }
+    }
+
+    /// Adds `value` to the running sum.
+    #[inline]
+    pub fn add(&mut self, value: f64) {
+        let next = self.sum + value;
+        self.correction += if self.sum.abs() >= value.abs() {
+            (self.sum - next) + value
+        } else {
+            (value - next) + self.sum
+        };
+        self.sum = next;
+    }
+
+    /// Returns the compensated total.
+    #[must_use]
+    #[inline]
+    pub const fn total(self) -> f64 {
+        self.sum + self.correction
+    }
+}
+
+impl FromIterator<f64> for CompensatedSum {
+    #[inline]
+    fn from_iter<I: IntoIterator<Item = f64>>(iter: I) -> Self {
+        let mut acc = Self::new();
+        for value in iter {
+            acc.add(value);
+        }
+        acc
+    }
+}
+
+/// Returns the median of `values` by partitioning the slice in place.
+///
+/// Returns `None` if `values` is empty. The slice elements are reordered in
+/// place without allocating.
+///
+/// # Examples
+/// ```
+/// use planetes_ext::arrays::median_in_place;
+///
+/// let mut odd = [3.0, 1.0, 2.0];
+/// assert_eq!(median_in_place(&mut odd), Some(2.0));
+///
+/// let mut even = [4.0, 1.0, 3.0, 2.0];
+/// assert_eq!(median_in_place(&mut even), Some(2.5));
+/// assert_eq!(median_in_place(&mut []), None);
+/// ```
+#[must_use]
+#[inline]
+pub fn median_in_place(values: &mut [f64]) -> Option<f64> {
+    let n = values.len();
+    if n == 0 {
+        return None;
+    }
+    let mid = n / 2;
+    let (left, hi, _) = values.select_nth_unstable_by(mid, f64::total_cmp);
+    if n.is_multiple_of(2) {
+        let lo = left.iter().copied().max_by(f64::total_cmp)?;
+        Some(lo.midpoint(*hi))
+    } else {
+        Some(*hi)
+    }
+}
+
+/// Returns the median of `values`, or `None` if empty.
+///
+/// # Examples
+/// ```
+/// use planetes_ext::arrays::median;
+///
+/// assert_eq!(median(&[3.0, 1.0, 2.0]), Some(2.0));
+/// assert_eq!(median(&[4.0, 1.0, 3.0, 2.0]), Some(2.5));
+/// assert_eq!(median(&[]), None);
+/// ```
+#[must_use]
+#[inline]
+pub fn median(values: &[f64]) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    let mut scratch = values.to_vec();
+    median_in_place(&mut scratch)
+}
+
+/// Returns the Gaussian-equivalent standard deviation estimated from the
+/// median absolute deviation,
+/// $\hat{\sigma} = 1.482602218505602 \times \operatorname{median}(|x_{i} - \operatorname{median}(x)|)$,
+/// or `None` if `values` is empty.
+///
+/// # Examples
+/// ```
+/// use planetes_ext::arrays::mad_std;
+///
+/// let est = mad_std(&[-1.0, 0.0, 1.0, 100.0]).unwrap();
+/// assert!((est - 1.482_602_218_505_602).abs() < 1e-12);
+/// assert_eq!(mad_std(&[]), None);
+/// ```
+#[must_use]
+#[inline]
+pub fn mad_std(values: &[f64]) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    let mut scratch = values.to_vec();
+    let med = median_in_place(&mut scratch)?;
+    for value in &mut scratch {
+        *value = (*value - med).abs();
+    }
+    median_in_place(&mut scratch).map(|mad| MAD_TO_STD * mad)
+}
+
+/// Returns the root-mean-square $\sqrt{\frac{1}{N} \sum_{i} x_{i}^{2}}$ of
+/// `values` using [`CompensatedSum`], or `None` if empty.
+///
+/// # Examples
+/// ```
+/// use planetes_ext::arrays::rms;
+///
+/// assert_eq!(rms(&[3.0, -4.0, 0.0, 5.0]), Some(3.535_533_905_932_737_8));
+/// assert_eq!(rms(&[]), None);
+/// ```
+#[must_use]
+#[inline]
+#[allow(clippy::cast_precision_loss)]
+pub fn rms(values: &[f64]) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    let mut sum_sq = CompensatedSum::new();
+    for &value in values {
+        sum_sq.add(value * value);
+    }
+    Some((sum_sq.total() / values.len() as f64).sqrt())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1837,5 +2009,40 @@ mod tests {
         let a = array![-f64::INFINITY, 0.0, f64::INFINITY];
         assert!(a.is_strictly_increasing().unwrap());
         assert!(a.is_monotonically_increasing().unwrap());
+    }
+
+    #[test]
+    fn test_compensated_sum_cancellation() {
+        let mut acc = CompensatedSum::new();
+        acc.add(1.0);
+        acc.add(1e100);
+        acc.add(1.0);
+        acc.add(-1e100);
+        assert_eq!(acc.total(), 2.0);
+
+        let from_iter: CompensatedSum = [1e16, 1.0, -1e16, 2.0].into_iter().collect();
+        assert_eq!(from_iter.total(), 3.0);
+    }
+
+    #[test]
+    fn test_median_mad_std_and_rms() {
+        assert_eq!(median(&[]), None);
+        assert_eq!(median_in_place(&mut []), None);
+        assert_eq!(mad_std(&[]), None);
+        assert_eq!(rms(&[]), None);
+
+        assert_eq!(median(&[5.0]), Some(5.0));
+        assert_eq!(median(&[9.0, 1.0, 5.0, 3.0, 7.0]), Some(5.0));
+        assert_eq!(median(&[10.0, 2.0, 6.0, 4.0]), Some(5.0));
+
+        let mut data = [8.0, 2.0, 4.0, 6.0];
+        assert_eq!(median_in_place(&mut data), Some(5.0));
+
+        // Robust to a single extreme outlier.
+        let est = mad_std(&[-2.0, -1.0, 0.0, 1.0, 2.0, 1e6]).unwrap();
+        assert!((est - 1.5 * MAD_TO_STD).abs() < 1e-12);
+
+        let r = rms(&[3.0, -4.0]).unwrap();
+        assert!((r - 12.5_f64.sqrt()).abs() < 1e-14);
     }
 }

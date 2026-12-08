@@ -49,6 +49,12 @@ pub type IVector = Array1<isize>;
 /// 1-dimensional boolean vector.
 pub type BVector = Array1<bool>;
 
+/// 2-dimensional boolean matrix.
+pub type BMatrix = Array2<bool>;
+
+/// 3-dimensional boolean tensor.
+pub type BTensor = Array3<bool>;
+
 #[cfg(feature = "complex")]
 use num_complex::Complex;
 
