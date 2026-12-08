@@ -196,6 +196,113 @@ pub fn linear_with(
     Ok(y0 + (y1 - y0) * (x - x0) / (x1 - x0))
 }
 
+/// Interpolates `x` linearly in $(\ln x, \ln y)$ onto the positive grid
+/// defined by `xp` and `yp`.
+///
+/// Values outside the grid are clamped to the nearest endpoint value. Use
+/// [`log_log_with`] for other out-of-bounds behavior.
+///
+/// Tabulated nodes are returned exactly. On the open interval between two
+/// nodes, if either endpoint value is zero the result is zero.
+///
+/// # Panics
+/// Panics if `xp` and `yp` have different lengths, or if `xp` is empty.
+///
+/// # Examples
+/// ```
+/// use planetes_ext::interp;
+///
+/// let xp = [1.0, 2.0, 4.0];
+/// let yp = [1.0, 8.0, 64.0]; // y = x^3
+/// assert!((interp::log_log(3.0, &xp, &yp) - 27.0).abs() < 1e-12);
+/// assert_eq!(interp::log_log(0.5, &xp, &yp), 1.0); // clamped below
+/// assert_eq!(interp::log_log(8.0, &xp, &yp), 64.0); // clamped above
+/// ```
+#[must_use]
+#[inline]
+pub fn log_log(x: f64, xp: &[f64], yp: &[f64]) -> f64 {
+    log_log_with(x, xp, yp, Extrapolate::Clamp).unwrap()
+}
+
+/// Interpolates `x` linearly in $(\ln x, \ln y)$ onto the positive grid
+/// defined by `xp` and `yp`, using an explicit out-of-bounds [`Extrapolate`]
+/// strategy.
+///
+/// Tabulated nodes are returned exactly. On the open interval between two
+/// nodes, if either endpoint value is zero the result is zero.
+///
+/// # Panics
+/// Panics if `xp` and `yp` have different lengths, or if `xp` is empty.
+///
+/// # Errors
+/// Returns [`InterpError::OutOfBounds`] if `x` is outside the grid and
+/// [`Extrapolate::Strict`] is requested.
+///
+/// # Examples
+/// ```
+/// use planetes_ext::interp::{self, Extrapolate};
+///
+/// let xp = [1.0, 2.0, 4.0];
+/// let yp = [1.0, 4.0, 16.0]; // y = x^2
+/// let val = interp::log_log_with(8.0, &xp, &yp, Extrapolate::PowerLaw).unwrap();
+/// assert!((val - 64.0).abs() < 1e-12);
+/// ```
+#[inline]
+pub fn log_log_with(
+    x: f64,
+    xp: &[f64],
+    yp: &[f64],
+    extrapolate: Extrapolate,
+) -> Result<f64, InterpError> {
+    assert_eq!(xp.len(), yp.len(), "xp and yp must have the same length");
+    assert!(!xp.is_empty(), "xp must not be empty");
+    if x.is_nan() {
+        return Ok(f64::NAN);
+    }
+
+    let n = xp.len();
+
+    if x < xp[0] {
+        let neighbor = (n > 1).then(|| (xp[1], yp[1]));
+        return extrapolate_value(extrapolate, x, xp[0], yp[0], neighbor);
+    }
+    if x > xp[n - 1] {
+        let neighbor = (n > 1).then(|| (xp[n - 2], yp[n - 2]));
+        return extrapolate_value(extrapolate, x, xp[n - 1], yp[n - 1], neighbor);
+    }
+    if n == 1 {
+        return Ok(yp[0]);
+    }
+
+    let i = cell_index(x, xp);
+    let x0 = xp[i];
+    let x1 = xp[i + 1];
+    let y0 = yp[i];
+    let y1 = yp[i + 1];
+    if x.total_cmp(&x0).is_eq() {
+        return Ok(y0);
+    }
+    if x.total_cmp(&x1).is_eq() {
+        return Ok(y1);
+    }
+    if y0 == 0.0 || y1 == 0.0 {
+        return Ok(0.0);
+    }
+
+    // Subtract x0 before taking the logarithm when close to the lower node.
+    let log_ratio = |w: f64| {
+        if w * 0.5 <= x0 {
+            ((w - x0) / x0).ln_1p()
+        } else {
+            w.ln() - x0.ln()
+        }
+    };
+    let t = log_ratio(x) / log_ratio(x1);
+    let ln_y0 = y0.ln();
+    let ln_y1 = y1.ln();
+    Ok(t.mul_add(ln_y1 - ln_y0, ln_y0).exp())
+}
+
 /// Bilinearly interpolate `(x, y)` onto the grid defined by `xp`, `yp` and `zp`.
 ///
 /// `zp` has shape `(yp.len(), xp.len())`, where `zp[[iy, ix]]` holds the value
@@ -653,7 +760,7 @@ mod tests {
     use super::CubicSpline;
     use super::Remap;
     use super::{Extrapolate, InterpError, SplineError};
-    use super::{bilinear, bilinear_with, linear, linear_with};
+    use super::{bilinear, bilinear_with, linear, linear_with, log_log, log_log_with};
 
     #[test]
     fn test_linear_in_range() {
@@ -1164,5 +1271,44 @@ mod tests {
             .onto_grid(&[0.0, 5.0, 10.0])
             .unwrap();
         assert_eq!(out, vec![42.0, 42.0, 0.0]);
+    }
+
+    #[test]
+    fn test_log_log_power_law_and_edges() {
+        let xp = [1.0, 2.0, 8.0];
+        let yp = [2.0, 2.0 * 2.0_f64.powf(1.5), 2.0 * 8.0_f64.powf(1.5)];
+
+        // Exact at nodes.
+        assert_eq!(log_log(1.0, &xp, &yp), yp[0]);
+        assert_eq!(log_log(2.0, &xp, &yp), yp[1]);
+        assert_eq!(log_log(8.0, &xp, &yp), yp[2]);
+
+        // Exact for a power law in both near-lower (ln_1p) and wide intervals.
+        for x in [1.000_001_f64, 1.5, 4.0, 6.0] {
+            let expected = 2.0 * x.powf(1.5);
+            let actual = log_log(x, &xp, &yp);
+            assert!(
+                (actual - expected).abs() <= 1e-12 * expected,
+                "x={x}: expected {expected}, got {actual}"
+            );
+        }
+
+        // Clamping, strict bounds, power-law extrapolation, and NaN.
+        assert_eq!(log_log(0.5, &xp, &yp), yp[0]);
+        assert_eq!(log_log(16.0, &xp, &yp), yp[2]);
+        assert_eq!(
+            log_log_with(0.5, &xp, &yp, Extrapolate::Strict),
+            Err(InterpError::OutOfBounds(0.5))
+        );
+        let extrap = log_log_with(16.0, &xp, &yp, Extrapolate::PowerLaw).unwrap();
+        assert!((extrap - 2.0 * 16.0_f64.powf(1.5)).abs() < 1e-11);
+        assert!(log_log(f64::NAN, &xp, &yp).is_nan());
+
+        // Zero endpoint yields zero across the open interval while preserving nodes.
+        let zyp = [0.0, 10.0, 0.0];
+        assert_eq!(log_log(1.0, &xp, &zyp), 0.0);
+        assert_eq!(log_log(1.5, &xp, &zyp), 0.0);
+        assert_eq!(log_log(2.0, &xp, &zyp), 10.0);
+        assert_eq!(log_log(5.0, &xp, &zyp), 0.0);
     }
 }
