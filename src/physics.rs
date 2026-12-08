@@ -87,6 +87,64 @@ impl Blackbody {
         let x = self.h_over_kt * C / lam;
         2.0 * C * K / lam.powi(4) * x_squared_exp_ratio(x)
     }
+
+    /// Brightness temperature $T_{\mathrm{b}}$ ($\mathrm{K}$) corresponding to
+    /// specific intensity `i_nu` ($\mathrm{erg\ s^{-1}\ cm^{-2}\ Hz^{-1}\ sr^{-1}}$)
+    /// at frequency `nu` ($\mathrm{Hz}$),
+    /// $$T_{\mathrm{b}} = \frac{h \nu}{k \ln\left(1 + \frac{2 h \nu^{3}}{c^{2} I_{\nu}}\right)}.$$
+    ///
+    /// Valid for $I_{\nu} \ge 0$ and $\nu > 0$, returning zero at $I_{\nu} = 0$.
+    #[must_use]
+    #[inline]
+    pub fn temperature_nu(nu: f64, i_nu: f64) -> f64 {
+        if i_nu == 0.0 {
+            return 0.0;
+        }
+        let ratio = (2.0 * H * nu * nu * nu) / (C * C * i_nu);
+        let denom = if ratio.is_finite() {
+            ratio.ln_1p()
+        } else {
+            (2.0 * H / (C * C)).ln() + 3.0 * nu.ln() - i_nu.ln()
+        };
+        (H * nu / K) / denom
+    }
+
+    /// Brightness temperature $T_{\mathrm{b}}$ ($\mathrm{K}$) corresponding to
+    /// specific intensity `i_lam` ($\mathrm{erg\ s^{-1}\ cm^{-2}\ cm^{-1}\ sr^{-1}}$)
+    /// at wavelength `lam` ($\mathrm{cm}$),
+    /// $$T_{\mathrm{b}} = \frac{h c}{\lambda k \ln\left(1 + \frac{2 h c^{2}}{\lambda^{5} I_{\lambda}}\right)}.$$
+    ///
+    /// Valid for $I_{\lambda} \ge 0$ and $\lambda > 0$, returning zero at
+    /// $I_{\lambda} = 0$.
+    #[must_use]
+    #[inline]
+    pub fn temperature_lambda(lam: f64, i_lam: f64) -> f64 {
+        if i_lam == 0.0 {
+            return 0.0;
+        }
+        let ratio = (2.0 * H * C * C) / (lam.powi(5) * i_lam);
+        let denom = if ratio.is_finite() {
+            ratio.ln_1p()
+        } else {
+            (2.0 * H * C * C).ln() - 5.0 * lam.ln() - i_lam.ln()
+        };
+        (H * C / (K * lam)) / denom
+    }
+}
+
+/// Photon occupation number $\bar{n} = c^{2} J_{\nu} / (2 h \nu^{3})$
+/// (dimensionless) at frequency `nu` ($\mathrm{Hz}$) and mean specific
+/// intensity `j_nu` ($\mathrm{erg\ s^{-1}\ cm^{-2}\ Hz^{-1}\ sr^{-1}}$).
+///
+/// Valid for $J_{\nu} \ge 0$ and $\nu > 0$, returning zero at $J_{\nu} = 0$.
+#[must_use]
+#[inline]
+pub fn photon_occupation(nu: f64, j_nu: f64) -> f64 {
+    if j_nu == 0.0 {
+        return 0.0;
+    }
+    let conversion = C * C / (2.0 * H);
+    (j_nu.ln() + conversion.ln() - 3.0 * nu.ln()).exp()
 }
 
 /// $x^2 e^{x} / (e^{x} - 1)^2$, written with $e^{-x}$ so that it does not
@@ -242,5 +300,52 @@ mod tests {
         assert!(rel(omega_kepler(m, r) * r, kepler_velocity(m, r)) < 1e-14);
         let period_days = 2.0 * PI / omega_kepler(m, r) / 86_400.0;
         assert!(rel(period_days, 365.2569) < 1e-4);
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp)]
+    fn blackbody_temperature_and_photon_occupation_round_trip() {
+        assert_eq!(Blackbody::temperature_nu(1e11, 0.0), 0.0);
+        assert_eq!(Blackbody::temperature_lambda(1e-2, 0.0), 0.0);
+        assert_eq!(photon_occupation(1e11, 0.0), 0.0);
+
+        for &t in &[2.725, 30.0, 500.0, 5000.0] {
+            let bb = Blackbody::new(t);
+            for &nu in &[1e9, 2.3e11, 1e13, 1e14] {
+                let i_nu = bb.b_nu(nu);
+                if i_nu == 0.0 {
+                    continue;
+                }
+                assert!(
+                    rel(Blackbody::temperature_nu(nu, i_nu), t) < 1e-12,
+                    "t={t} nu={nu}"
+                );
+                let lam = C / nu;
+                let i_lam = bb.b_lambda(lam);
+                assert!(
+                    rel(Blackbody::temperature_lambda(lam, i_lam), t) < 1e-12,
+                    "t={t} lam={lam}"
+                );
+
+                // In LTE, n_bar = 1 / (exp(h nu / kT) - 1).
+                let x = H * nu / (K * t);
+                let expected_n = 1.0 / x.exp_m1();
+                assert!(
+                    rel(photon_occupation(nu, i_nu), expected_n) < 1e-12,
+                    "t={t} nu={nu}"
+                );
+            }
+        }
+
+        // Deep Wien limit where 2 h nu^3 / (c^2 I_nu) overflows f64.
+        let nu = 1e15_f64;
+        let i_wien = 1e-305_f64;
+        let expected_t =
+            (H * nu / K) / ((2.0 * H / (C * C)).ln() + 3.0 * nu.ln() - i_wien.ln());
+        assert!(rel(Blackbody::temperature_nu(nu, i_wien), expected_t) < 1e-12);
+        let lam = 1e-5_f64;
+        let expected_t_lam =
+            (H * C / (K * lam)) / ((2.0 * H * C * C).ln() - 5.0 * lam.ln() - i_wien.ln());
+        assert!(rel(Blackbody::temperature_lambda(lam, i_wien), expected_t_lam) < 1e-12);
     }
 }
