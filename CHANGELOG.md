@@ -2,6 +2,22 @@
 
 All notable changes to `planetes-ext` are documented in this file.
 
+## [1.14.0] - 2026-12-08
+
+### Added
+
+- **Boolean array aliases (`types`):** Added `BMatrix` (`Array2<bool>`) and `BTensor` (`Array3<bool>`) alongside `BVector`.
+- **Compensated summation and robust statistics (`arrays`):** Added Neumaier accumulator `CompensatedSum`, plus `median_in_place`, `median`, `mad_std`, and `rms`.
+- **Log-log interpolation (`interp`):** Added `log_log` and `log_log_with` for interior power-law interpolation in $(\ln x, \ln y)$, with exact node preservation, zero-endpoint handling, and a `ln_1p` cancellation guard near the lower node.
+- **Blackbody inversions and photon occupation (`physics`):** Added `Blackbody::temperature_nu` and `Blackbody::temperature_lambda` (CGS inverse Planck functions with deep-Wien overflow fallbacks) and `photon_occupation` ($c^{2} J_{\nu} / (2 h \nu^{3})$).
+- **Fuzzy text matching (`text`):** Added Unicode-aware `levenshtein` edit distance and case-insensitive `closest_matches`.
+- **Dense linear solver (`linalg`):** New module with zero-allocation in-place Gaussian elimination with partial pivoting (`solve_linear`).
+- **Ng convergence acceleration (`special`):** Added `ng_coefficients` for weighted four-iterate fixed-point extrapolation (Ng 1974; Olson et al. 1986).
+
+### Changed
+
+- **Optional `ndarray` and `jiff` dependencies:** Gated `ndarray` behind the opt-in `ndarray` feature (also enabled by `complex`) and `jiff` behind the opt-in `time` feature, with `default = []`. Callers using `ndarray` types/modules (`linalg`, `quadrature`, `special::legendre`, `interp::bilinear*`, ndarray traits in `arrays`, array aliases in `types`) or `jiff`-backed time/progress APIs (`progress`, `time::parse_time`) must enable `features = ["ndarray"]` and/or `features = ["time"]`.
+
 ## [1.13.0] - 2026-12-04
 
 ### Added
