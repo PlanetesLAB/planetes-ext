@@ -74,9 +74,86 @@ pub fn get_field(line: &str, start: usize, end: usize) -> Option<&str> {
     }
 }
 
+/// Computes the Levenshtein edit distance between `left` and `right` in
+/// Unicode scalar values (`char`).
+///
+/// # Examples
+/// ```
+/// use planetes_ext::text::levenshtein;
+///
+/// assert_eq!(levenshtein("kitten", "sitting"), 3);
+/// assert_eq!(levenshtein("co", "13co"), 2);
+/// assert_eq!(levenshtein("h2o", "h2o"), 0);
+/// ```
+#[must_use]
+pub fn levenshtein(left: &str, right: &str) -> usize {
+    let right_chars: Vec<char> = right.chars().collect();
+    let m = right_chars.len();
+    let mut prev: Vec<usize> = (0..=m).collect();
+    let mut curr = vec![0; m + 1];
+
+    for (i, lc) in left.chars().enumerate() {
+        curr[0] = i + 1;
+        for (j, &rc) in right_chars.iter().enumerate() {
+            let cost = usize::from(lc != rc);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        prev.copy_from_slice(&curr);
+    }
+    prev[m]
+}
+
+/// Returns up to `limit` deduplicated candidates closest to `query`
+/// (case-insensitive), ranked by Levenshtein distance and then
+/// lexicographically.
+///
+/// Candidates are retained when their edit distance is at most
+/// $\max(\lfloor |q| / 2 \rfloor, 2)$ or when they contain `query` as a
+/// case-insensitive substring.
+///
+/// # Examples
+/// ```
+/// use planetes_ext::text::closest_matches;
+///
+/// let candidates = ["co", "13co", "c18o", "cs", "hcn"];
+/// assert_eq!(closest_matches("coo", candidates, 3), ["co", "c18o", "cs"]);
+/// assert!(closest_matches("zzzzzzzz", candidates, 3).is_empty());
+/// ```
+#[must_use]
+pub fn closest_matches<'a>(
+    query: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+    limit: usize,
+) -> Vec<&'a str> {
+    if query.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    let query_lower = query.to_lowercase();
+    let max_distance = (query_lower.chars().count() / 2).max(2);
+
+    let mut scored: Vec<(usize, &str)> = candidates
+        .into_iter()
+        .filter_map(|candidate| {
+            let cand_lower = candidate.to_lowercase();
+            let dist = levenshtein(&query_lower, &cand_lower);
+            (dist <= max_distance || cand_lower.contains(&query_lower)).then_some((dist, candidate))
+        })
+        .collect();
+
+    scored.sort_by(|(dist_a, name_a), (dist_b, name_b)| {
+        dist_a.cmp(dist_b).then_with(|| name_a.cmp(name_b))
+    });
+    scored.dedup_by(|(_, a), (_, b)| a == b);
+    scored
+        .into_iter()
+        .take(limit)
+        .map(|(_, name)| name)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{get_field, parse_list};
+    use super::{closest_matches, get_field, levenshtein, parse_list};
 
     #[test]
     fn test_parse_list_plain() {
@@ -139,5 +216,33 @@ mod tests {
         assert_eq!(get_field(line, 2, 4), Some("β"));
         // Splitting a multi-byte character returns None instead of panicking.
         assert_eq!(get_field(line, 1, 3), None);
+    }
+
+    #[test]
+    fn test_levenshtein() {
+        assert_eq!(levenshtein("", ""), 0);
+        assert_eq!(levenshtein("abc", ""), 3);
+        assert_eq!(levenshtein("", "abc"), 3);
+        assert_eq!(levenshtein("kitten", "sitting"), 3);
+        assert_eq!(levenshtein("αβγ", "αδγ"), 1);
+    }
+
+    #[test]
+    fn test_closest_matches() {
+        let candidates = ["co", "13co", "c18o", "cs", "hco+", "so2@highT", "hcn", "co"];
+        assert_eq!(
+            closest_matches("coo", candidates, 3),
+            vec!["co", "c18o", "cs"]
+        );
+        assert_eq!(
+            closest_matches("SO2@hight", candidates, 2),
+            vec!["so2@highT"]
+        );
+        assert_eq!(
+            closest_matches("zzzzzzzz", ["nh3", "h2o", "ch3oh"], 3),
+            [] as [&str; 0]
+        );
+        assert_eq!(closest_matches("", candidates, 3), [] as [&str; 0]);
+        assert_eq!(closest_matches("co", candidates, 0), [] as [&str; 0]);
     }
 }
