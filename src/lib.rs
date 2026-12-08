@@ -7,6 +7,7 @@
 pub mod arrays;
 pub mod interp;
 pub mod io;
+pub mod linalg;
 pub mod physics;
 pub mod progress;
 pub mod quadrature;

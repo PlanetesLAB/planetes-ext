@@ -589,3 +589,107 @@ pub mod legendre {
         }
     }
 }
+
+/// Fits one pair of Ng extrapolation coefficients across the supplied
+/// components.
+///
+/// For each component, supply four successive iterates
+/// $[x_{0}, x_{1}, x_{2}, x_{3}]$ from newest to oldest together with its
+/// least-squares weight. Unit weights give an unweighted fit. The returned
+/// coefficients $[a, b]$ define the extrapolated estimate
+/// $$(1 - a - b) x_{0} + a x_{1} + b x_{2}$$
+/// for each component. Returns `None` when the $2 \times 2$ normal system is
+/// rank-deficient.
+///
+/// Implements the four-iterate acceleration of
+/// [Ng (1974)](https://scixplorer.org/abs/1974JChPh..61.2680N) in the weighted
+/// form of [Olson et al. (1986), Section 5](https://scixplorer.org/abs/1986JQSRT..35..431O).
+///
+/// # Examples
+/// ```
+/// use planetes_ext::special::ng_coefficients;
+///
+/// // Geometric decay x_k = 5.0 + 0.5^k + 0.2^k toward fixed point 5.0.
+/// let x = |k: i32| 5.0 + 0.5_f64.powi(k) + 0.2_f64.powi(k);
+/// let samples = [
+///     ([x(3), x(2), x(1), x(0)], 1.0),
+///     ([2.0 + 0.5_f64.powi(3) - 0.2_f64.powi(3), 2.0 + 0.5_f64.powi(2) - 0.2_f64.powi(2),
+///       2.0 + 0.5 - 0.2, 2.0], 1.0),
+/// ];
+/// let [a, b] = ng_coefficients(samples).unwrap();
+/// let est = (1.0 - a - b) * x(3) + a * x(2) + b * x(1);
+/// assert!((est - 5.0).abs() < 1e-12);
+/// ```
+#[must_use]
+pub fn ng_coefficients(samples: impl IntoIterator<Item = ([f64; 4], f64)>) -> Option<[f64; 2]> {
+    let mut d1_squared = 0.0;
+    let mut d2_squared = 0.0;
+    let mut d1_d2 = 0.0;
+    let mut d0_d1 = 0.0;
+    let mut d0_d2 = 0.0;
+    for ([x0, x1, x2, x3], weight) in samples {
+        let d0 = x0 - x1;
+        let d1 = d0 - (x1 - x2);
+        let d2 = d0 - (x2 - x3);
+        d1_squared += d1 * d1 * weight;
+        d2_squared += d2 * d2 * weight;
+        d1_d2 += d1 * d2 * weight;
+        d0_d1 += d0 * d1 * weight;
+        d0_d2 += d0 * d2 * weight;
+    }
+    let diagonal_product = d1_squared * d2_squared;
+    let determinant = diagonal_product - d1_d2 * d1_d2;
+    if determinant <= f64::EPSILON * diagonal_product {
+        return None;
+    }
+    let a = (d0_d1 * d2_squared - d0_d2 * d1_d2) / determinant;
+    let b = (d1_squared * d0_d2 - d1_d2 * d0_d1) / determinant;
+    Some([a, b])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ng_coefficients;
+
+    #[test]
+    fn test_ng_coefficients_recovers_two_mode_fixed_point() {
+        let l1 = 0.8_f64;
+        let l2 = 0.3_f64;
+        let c1 = [1.5, -0.7, 0.4];
+        let c2 = [-0.6, 1.2, 0.9];
+        let limit = [3.0, -2.0, 5.0];
+
+        let iter_val = |i: usize, k: i32| limit[i] + c1[i] * l1.powi(k) + c2[i] * l2.powi(k);
+        let weights = [1.0, 2.0, 3.0];
+        let samples = (0..3).map(|i| {
+            (
+                [
+                    iter_val(i, 3),
+                    iter_val(i, 2),
+                    iter_val(i, 1),
+                    iter_val(i, 0),
+                ],
+                weights[i],
+            )
+        });
+        let [a, b] = ng_coefficients(samples).unwrap();
+        for (i, &expected) in limit.iter().enumerate() {
+            let est = (1.0 - a - b) * iter_val(i, 3) + a * iter_val(i, 2) + b * iter_val(i, 1);
+            assert!((est - expected).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn test_ng_coefficients_returns_none_when_rank_deficient() {
+        let empty: [([f64; 4], f64); 0] = [];
+        assert_eq!(ng_coefficients(empty), None);
+
+        // Single-mode decay is rank-1 in (d1, d2) so the 2x2 fit is singular.
+        let single_mode = [([0.5_f64.powi(3), 0.5_f64.powi(2), 0.5, 1.0], 1.0)];
+        assert_eq!(ng_coefficients(single_mode), None);
+
+        // Stationary sequence has zero differences.
+        let constant = [([2.0, 2.0, 2.0, 2.0], 1.0)];
+        assert_eq!(ng_coefficients(constant), None);
+    }
+}
