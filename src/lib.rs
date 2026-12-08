@@ -7,9 +7,12 @@
 pub mod arrays;
 pub mod interp;
 pub mod io;
+#[cfg(feature = "ndarray")]
 pub mod linalg;
 pub mod physics;
+#[cfg(feature = "time")]
 pub mod progress;
+#[cfg(feature = "ndarray")]
 pub mod quadrature;
 pub mod release;
 pub mod special;

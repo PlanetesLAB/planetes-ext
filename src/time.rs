@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+#[cfg(feature = "time")]
 use jiff::Timestamp;
 
 /// Local time with the time zone abbreviation and UTC offset, e.g.
@@ -23,6 +24,7 @@ pub const TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S %Z %:z";
 /// assert_eq!(parse_time("1970-01-01 20:00:00 CST +08:00"), Some(t));
 /// assert_eq!(parse_time("1970-01-01 12:00:00"), None);
 /// ```
+#[cfg(feature = "time")]
 #[must_use]
 pub fn parse_time(s: &str) -> Option<Timestamp> {
     let words: Vec<&str> = s.split_whitespace().collect();
@@ -81,11 +83,16 @@ pub fn format_duration(d: Duration) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::TIME_FORMAT;
-    use super::{format_duration, parse_time};
     use std::time::Duration;
 
+    #[cfg(feature = "time")]
     use jiff::{Timestamp, ZonedDateTime};
+
+    #[cfg(feature = "time")]
+    use super::TIME_FORMAT;
+    use super::format_duration;
+    #[cfg(feature = "time")]
+    use super::parse_time;
 
     #[test]
     fn test_zero() {
@@ -131,6 +138,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "time")]
     #[test]
     fn test_parse_time_round_trip() {
         let now = ZonedDateTime::now();
@@ -141,6 +149,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "time")]
     #[test]
     fn test_parse_time_ignores_trailing_words() {
         assert_eq!(
@@ -149,6 +158,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "time")]
     #[test]
     fn test_parse_time_rejects_other_text() {
         assert_eq!(parse_time(""), None);

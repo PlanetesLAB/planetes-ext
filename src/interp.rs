@@ -1,5 +1,6 @@
 //! Interpolation on sorted grids.
 
+#[cfg(feature = "ndarray")]
 use ndarray::ArrayView2;
 
 /// Strategy for evaluating points outside the sample grid.
@@ -324,6 +325,7 @@ pub fn log_log_with(
 /// assert_eq!(interp::bilinear(0.5, 0.5, &xp, &yp, zp.view()), 0.25);
 /// assert_eq!(interp::bilinear(2.0, -1.0, &xp, &yp, zp.view()), 0.0); // clamped
 /// ```
+#[cfg(feature = "ndarray")]
 #[must_use]
 #[inline]
 #[allow(clippy::needless_pass_by_value)]
@@ -362,6 +364,7 @@ pub fn bilinear(x: f64, y: f64, xp: &[f64], yp: &[f64], zp: ArrayView2<f64>) -> 
 /// let linear = Extrapolate::Linear;
 /// assert_eq!(interp::bilinear_with(2.0, 3.0, &xp, &yp, zp.view(), linear, linear).unwrap(), 6.0);
 /// ```
+#[cfg(feature = "ndarray")]
 #[inline]
 #[allow(clippy::needless_pass_by_value)]
 pub fn bilinear_with(
@@ -436,6 +439,7 @@ pub fn bilinear_with(
 
 /// Returns the value of an out-of-bounds point `v` under `mode`, or `None` if
 /// the point is to be interpolated (clamped or not).
+#[cfg(feature = "ndarray")]
 #[inline]
 fn bilinear_bound(mode: Extrapolate, v: f64) -> Option<Result<f64, InterpError>> {
     match mode {
@@ -755,12 +759,10 @@ impl Remap for [f64] {
 
 #[cfg(test)]
 mod tests {
-    use ndarray::array;
-
     use super::CubicSpline;
     use super::Remap;
     use super::{Extrapolate, InterpError, SplineError};
-    use super::{bilinear, bilinear_with, linear, linear_with, log_log, log_log_with};
+    use super::{linear, linear_with, log_log, log_log_with};
 
     #[test]
     fn test_linear_in_range() {
@@ -912,152 +914,160 @@ mod tests {
 
     // ── bilinear ──────────────────────────────────────────────────────
 
-    #[test]
-    fn test_bilinear_interior() {
-        let xp = [0.0, 1.0];
-        let yp = [0.0, 1.0];
-        let zp = array![[0.0, 2.0], [1.0, 3.0]]; // f(x, y) = 2x + y
-        assert_eq!(bilinear(0.5, 0.5, &xp, &yp, zp.view()), 1.5);
-        assert_eq!(bilinear(0.25, 0.75, &xp, &yp, zp.view()), 1.25);
-    }
+    #[cfg(feature = "ndarray")]
+    mod bilinear_tests {
+        use ndarray::array;
 
-    #[test]
-    fn test_bilinear_cross_term() {
-        let xp = [0.0, 1.0];
-        let yp = [0.0, 1.0];
-        let zp = array![[0.0, 0.0], [0.0, 1.0]]; // f(x, y) = x * y
-        assert_eq!(bilinear(0.5, 0.5, &xp, &yp, zp.view()), 0.25);
-        assert_eq!(bilinear(0.5, 0.25, &xp, &yp, zp.view()), 0.125);
-    }
+        use super::super::{Extrapolate, InterpError};
+        use super::super::{bilinear, bilinear_with};
 
-    #[test]
-    fn test_bilinear_clamps_out_of_bounds() {
-        let xp = [0.0, 1.0];
-        let yp = [0.0, 1.0];
-        let zp = array![[0.0, 2.0], [1.0, 3.0]]; // f(x, y) = 2x + y
-        assert_eq!(bilinear(5.0, 5.0, &xp, &yp, zp.view()), 3.0); // (1, 1)
-        assert_eq!(bilinear(-5.0, -5.0, &xp, &yp, zp.view()), 0.0); // (0, 0)
-        assert_eq!(bilinear(5.0, 0.0, &xp, &yp, zp.view()), 2.0); // (1, 0)
-    }
+        #[test]
+        fn test_bilinear_interior() {
+            let xp = [0.0, 1.0];
+            let yp = [0.0, 1.0];
+            let zp = array![[0.0, 2.0], [1.0, 3.0]]; // f(x, y) = 2x + y
+            assert_eq!(bilinear(0.5, 0.5, &xp, &yp, zp.view()), 1.5);
+            assert_eq!(bilinear(0.25, 0.75, &xp, &yp, zp.view()), 1.25);
+        }
 
-    #[test]
-    fn test_bilinear_non_uniform_grid() {
-        let xp = [0.0, 1.0, 3.0];
-        let yp = [0.0, 2.0];
-        let zp = array![[0.0, 2.0, 6.0], [2.0, 4.0, 8.0]]; // f(x, y) = 2x + y
-        assert_eq!(bilinear(2.0, 1.0, &xp, &yp, zp.view()), 5.0);
-    }
+        #[test]
+        fn test_bilinear_cross_term() {
+            let xp = [0.0, 1.0];
+            let yp = [0.0, 1.0];
+            let zp = array![[0.0, 0.0], [0.0, 1.0]]; // f(x, y) = x * y
+            assert_eq!(bilinear(0.5, 0.5, &xp, &yp, zp.view()), 0.25);
+            assert_eq!(bilinear(0.5, 0.25, &xp, &yp, zp.view()), 0.125);
+        }
 
-    #[test]
-    fn test_bilinear_with_extrapolate_linear() {
-        let xp = [0.0, 1.0];
-        let yp = [0.0, 1.0];
-        let zp = array![[0.0, 0.0], [0.0, 1.0]]; // f(x, y) = x * y
-        let linear = Extrapolate::Linear;
-        assert_eq!(
-            bilinear_with(2.0, 3.0, &xp, &yp, zp.view(), linear, linear).unwrap(),
-            6.0
-        );
-    }
+        #[test]
+        fn test_bilinear_clamps_out_of_bounds() {
+            let xp = [0.0, 1.0];
+            let yp = [0.0, 1.0];
+            let zp = array![[0.0, 2.0], [1.0, 3.0]]; // f(x, y) = 2x + y
+            assert_eq!(bilinear(5.0, 5.0, &xp, &yp, zp.view()), 3.0); // (1, 1)
+            assert_eq!(bilinear(-5.0, -5.0, &xp, &yp, zp.view()), 0.0); // (0, 0)
+            assert_eq!(bilinear(5.0, 0.0, &xp, &yp, zp.view()), 2.0); // (1, 0)
+        }
 
-    #[test]
-    fn test_bilinear_with_strict_and_zero() {
-        let xp = [0.0, 1.0];
-        let yp = [0.0, 1.0];
-        let zp = array![[0.0, 2.0], [1.0, 3.0]];
-        let strict = Extrapolate::Strict;
-        let zero = Extrapolate::Zero;
-        let one = Extrapolate::Constant(1.0);
-        assert_eq!(
-            bilinear_with(2.0, 0.5, &xp, &yp, zp.view(), strict, strict),
-            Err(InterpError::OutOfBounds(2.0))
-        );
-        assert_eq!(
-            bilinear_with(0.5, -1.0, &xp, &yp, zp.view(), strict, strict),
-            Err(InterpError::OutOfBounds(-1.0))
-        );
-        assert_eq!(
-            bilinear_with(2.0, 0.5, &xp, &yp, zp.view(), zero, zero).unwrap(),
-            0.0
-        );
-        assert_eq!(
-            bilinear_with(2.0, 0.5, &xp, &yp, zp.view(), one, one).unwrap(),
-            1.0
-        );
-    }
+        #[test]
+        fn test_bilinear_non_uniform_grid() {
+            let xp = [0.0, 1.0, 3.0];
+            let yp = [0.0, 2.0];
+            let zp = array![[0.0, 2.0, 6.0], [2.0, 4.0, 8.0]]; // f(x, y) = 2x + y
+            assert_eq!(bilinear(2.0, 1.0, &xp, &yp, zp.view()), 5.0);
+        }
 
-    #[test]
-    fn test_bilinear_with_separate_bounds() {
-        let xp = [0.0, 1.0];
-        let yp = [0.0, 1.0];
-        let zp = array![[0.5, 2.0], [1.0, 3.0]];
-        let lower = Extrapolate::Constant(1.0);
-        let upper = Extrapolate::Clamp;
-        // Below the grid on either axis takes the lower mode, also when the
-        // other axis is above the grid.
-        assert_eq!(
-            bilinear_with(-1.0, 0.5, &xp, &yp, zp.view(), lower, upper).unwrap(),
-            1.0
-        );
-        assert_eq!(
-            bilinear_with(2.0, -1.0, &xp, &yp, zp.view(), lower, upper).unwrap(),
-            1.0
-        );
-        // Above the grid is clamped to the edge.
-        assert_eq!(
-            bilinear_with(2.0, 2.0, &xp, &yp, zp.view(), lower, upper).unwrap(),
-            3.0
-        );
-        assert_eq!(
-            bilinear_with(2.0, 0.5, &xp, &yp, zp.view(), lower, upper).unwrap(),
-            2.5
-        );
-        // Inside the grid both modes are irrelevant.
-        assert_eq!(
-            bilinear_with(0.5, 0.5, &xp, &yp, zp.view(), lower, upper).unwrap(),
-            1.625
-        );
-    }
+        #[test]
+        fn test_bilinear_with_extrapolate_linear() {
+            let xp = [0.0, 1.0];
+            let yp = [0.0, 1.0];
+            let zp = array![[0.0, 0.0], [0.0, 1.0]]; // f(x, y) = x * y
+            let linear = Extrapolate::Linear;
+            assert_eq!(
+                bilinear_with(2.0, 3.0, &xp, &yp, zp.view(), linear, linear).unwrap(),
+                6.0
+            );
+        }
 
-    #[test]
-    fn test_bilinear_nan_propagates() {
-        let xp = [0.0, 1.0];
-        let yp = [0.0, 1.0];
-        let zp = array![[0.0, 0.0], [0.0, 1.0]];
-        assert!(bilinear(f64::NAN, 0.5, &xp, &yp, zp.view()).is_nan());
-        assert!(bilinear(0.5, f64::NAN, &xp, &yp, zp.view()).is_nan());
-    }
+        #[test]
+        fn test_bilinear_with_strict_and_zero() {
+            let xp = [0.0, 1.0];
+            let yp = [0.0, 1.0];
+            let zp = array![[0.0, 2.0], [1.0, 3.0]];
+            let strict = Extrapolate::Strict;
+            let zero = Extrapolate::Zero;
+            let one = Extrapolate::Constant(1.0);
+            assert_eq!(
+                bilinear_with(2.0, 0.5, &xp, &yp, zp.view(), strict, strict),
+                Err(InterpError::OutOfBounds(2.0))
+            );
+            assert_eq!(
+                bilinear_with(0.5, -1.0, &xp, &yp, zp.view(), strict, strict),
+                Err(InterpError::OutOfBounds(-1.0))
+            );
+            assert_eq!(
+                bilinear_with(2.0, 0.5, &xp, &yp, zp.view(), zero, zero).unwrap(),
+                0.0
+            );
+            assert_eq!(
+                bilinear_with(2.0, 0.5, &xp, &yp, zp.view(), one, one).unwrap(),
+                1.0
+            );
+        }
 
-    #[test]
-    #[should_panic(expected = "zp must have shape")]
-    fn test_bilinear_shape_mismatch_panics() {
-        let xp = [0.0, 1.0];
-        let yp = [0.0, 1.0, 2.0];
-        let zp = array![[0.0, 0.0], [0.0, 1.0]]; // shape (2, 2), expected (3, 2)
-        let _ = bilinear(0.5, 0.5, &xp, &yp, zp.view());
-    }
+        #[test]
+        fn test_bilinear_with_separate_bounds() {
+            let xp = [0.0, 1.0];
+            let yp = [0.0, 1.0];
+            let zp = array![[0.5, 2.0], [1.0, 3.0]];
+            let lower = Extrapolate::Constant(1.0);
+            let upper = Extrapolate::Clamp;
+            // Below the grid on either axis takes the lower mode, also when the
+            // other axis is above the grid.
+            assert_eq!(
+                bilinear_with(-1.0, 0.5, &xp, &yp, zp.view(), lower, upper).unwrap(),
+                1.0
+            );
+            assert_eq!(
+                bilinear_with(2.0, -1.0, &xp, &yp, zp.view(), lower, upper).unwrap(),
+                1.0
+            );
+            // Above the grid is clamped to the edge.
+            assert_eq!(
+                bilinear_with(2.0, 2.0, &xp, &yp, zp.view(), lower, upper).unwrap(),
+                3.0
+            );
+            assert_eq!(
+                bilinear_with(2.0, 0.5, &xp, &yp, zp.view(), lower, upper).unwrap(),
+                2.5
+            );
+            // Inside the grid both modes are irrelevant.
+            assert_eq!(
+                bilinear_with(0.5, 0.5, &xp, &yp, zp.view(), lower, upper).unwrap(),
+                1.625
+            );
+        }
 
-    #[test]
-    #[should_panic(expected = "xp must have at least two points")]
-    fn test_bilinear_too_few_points_panics() {
-        let xp = [0.0];
-        let yp = [0.0, 1.0];
-        let zp = array![[0.0], [1.0]]; // shape (2, 1)
-        let _ = bilinear(0.5, 0.5, &xp, &yp, zp.view());
-    }
+        #[test]
+        fn test_bilinear_nan_propagates() {
+            let xp = [0.0, 1.0];
+            let yp = [0.0, 1.0];
+            let zp = array![[0.0, 0.0], [0.0, 1.0]];
+            assert!(bilinear(f64::NAN, 0.5, &xp, &yp, zp.view()).is_nan());
+            assert!(bilinear(0.5, f64::NAN, &xp, &yp, zp.view()).is_nan());
+        }
 
-    #[test]
-    fn test_bilinear_with_clamp_matches_bilinear() {
-        let xp = [0.0, 1.0];
-        let yp = [0.0, 1.0];
-        let zp = array![[0.0, 2.0], [1.0, 3.0]];
-        let clamp = Extrapolate::Clamp;
-        for &x in &[-1.0, 0.0, 0.5, 1.0, 2.0] {
-            for &y in &[-1.0, 0.0, 0.5, 1.0, 2.0] {
-                assert_eq!(
-                    bilinear_with(x, y, &xp, &yp, zp.view(), clamp, clamp).unwrap(),
-                    bilinear(x, y, &xp, &yp, zp.view())
-                );
+        #[test]
+        #[should_panic(expected = "zp must have shape")]
+        fn test_bilinear_shape_mismatch_panics() {
+            let xp = [0.0, 1.0];
+            let yp = [0.0, 1.0, 2.0];
+            let zp = array![[0.0, 0.0], [0.0, 1.0]]; // shape (2, 2), expected (3, 2)
+            let _ = bilinear(0.5, 0.5, &xp, &yp, zp.view());
+        }
+
+        #[test]
+        #[should_panic(expected = "xp must have at least two points")]
+        fn test_bilinear_too_few_points_panics() {
+            let xp = [0.0];
+            let yp = [0.0, 1.0];
+            let zp = array![[0.0], [1.0]]; // shape (2, 1)
+            let _ = bilinear(0.5, 0.5, &xp, &yp, zp.view());
+        }
+
+        #[test]
+        fn test_bilinear_with_clamp_matches_bilinear() {
+            let xp = [0.0, 1.0];
+            let yp = [0.0, 1.0];
+            let zp = array![[0.0, 2.0], [1.0, 3.0]];
+            let clamp = Extrapolate::Clamp;
+            for &x in &[-1.0, 0.0, 0.5, 1.0, 2.0] {
+                for &y in &[-1.0, 0.0, 0.5, 1.0, 2.0] {
+                    assert_eq!(
+                        bilinear_with(x, y, &xp, &yp, zp.view(), clamp, clamp).unwrap(),
+                        bilinear(x, y, &xp, &yp, zp.view())
+                    );
+                }
             }
         }
     }

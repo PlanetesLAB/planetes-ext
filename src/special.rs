@@ -335,6 +335,7 @@ pub mod hypergeometric {
     }
 }
 
+#[cfg(feature = "ndarray")]
 pub mod legendre {
     //! Legendre polynomials $P_{k}(x)$ and associated Legendre functions
     //! $P_{k}^{m}(x)$ with first derivatives.

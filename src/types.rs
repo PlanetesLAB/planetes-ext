@@ -1,57 +1,75 @@
 use std::iter::Sum;
 use std::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
+#[cfg(feature = "ndarray")]
 use ndarray::{Array1, Array2, Array3, Array4, ArrayView1};
 use num_traits::Zero;
 
+#[cfg(feature = "ndarray")]
 /// Generic Vector (1D array)
 pub type Vector<T> = Array1<T>;
 
+#[cfg(feature = "ndarray")]
 /// n-dimensional real vector (1D array).
 pub type RVector = Array1<f64>;
 
+#[cfg(feature = "ndarray")]
 /// n-dimensional real vector view (1D view).
 pub type RVecView<'a> = ArrayView1<'a, f64>;
 
+#[cfg(feature = "ndarray")]
 /// n-dimensional real vector mutable view (1D mutable view).
 pub type RVecViewMut<'a> = ndarray::ArrayViewMut1<'a, f64>;
 
+#[cfg(feature = "ndarray")]
 /// Generic matrix (2D array)
 pub type Matrix<T> = Array2<T>;
 
+#[cfg(feature = "ndarray")]
 /// 2-dimensional unsigned-integer matrix.
 pub type UMatrix = Array2<usize>;
 
+#[cfg(feature = "ndarray")]
 /// A real matrix (2D ndarray).
 pub type RMatrix = Array2<f64>;
 
+#[cfg(feature = "ndarray")]
 /// n-dimensional real matrix view (2D view)
 pub type RMatView<'a> = ndarray::ArrayView2<'a, f64>;
 
+#[cfg(feature = "ndarray")]
 /// n-dimensional real matrix mutable view (2D mutable view)
 pub type RMatViewMut<'a> = ndarray::ArrayViewMut2<'a, f64>;
 
+#[cfg(feature = "ndarray")]
 /// Generic tensor (3D array)
 pub type Tensor<T> = Array3<T>;
 
+#[cfg(feature = "ndarray")]
 /// A real tensor (3D ndarray).
 pub type RTensor = Array3<f64>;
 
+#[cfg(feature = "ndarray")]
 /// A 4-dimensional real tensor (4D ndarray).
 pub type RTensor4 = Array4<f64>;
 
+#[cfg(feature = "ndarray")]
 /// 1-dimensional unsigned-integer vector.
 pub type UVector = Array1<usize>;
 
+#[cfg(feature = "ndarray")]
 /// 1-dimensional signed-integer vector.
 pub type IVector = Array1<isize>;
 
+#[cfg(feature = "ndarray")]
 /// 1-dimensional boolean vector.
 pub type BVector = Array1<bool>;
 
+#[cfg(feature = "ndarray")]
 /// 2-dimensional boolean matrix.
 pub type BMatrix = Array2<bool>;
 
+#[cfg(feature = "ndarray")]
 /// 3-dimensional boolean tensor.
 pub type BTensor = Array3<bool>;
 
@@ -85,6 +103,7 @@ impl Vec3 {
         Self { x, y, z }
     }
 
+    #[cfg(feature = "ndarray")]
     #[must_use]
     #[inline]
     pub fn to_array(&self) -> RVector {
@@ -95,6 +114,7 @@ impl Vec3 {
     ///
     /// # Panics
     /// Panics if the input array does not have exactly 3 elements.
+    #[cfg(feature = "ndarray")]
     #[must_use]
     #[inline]
     pub fn from_array(arr: &RVector) -> Self {

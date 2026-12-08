@@ -203,6 +203,7 @@ mod tests {
     use std::f64::consts::PI;
 
     use super::*;
+    #[cfg(feature = "ndarray")]
     use crate::quadrature::gauss_legendre;
 
     fn rel(a: f64, b: f64) -> f64 {
@@ -264,12 +265,13 @@ mod tests {
         let t = 50.0;
         let dt = 1e-4 * t;
         for &nu in &[1e10, 1e12, 1e13] {
-            let fd = (Blackbody::new(t + dt).b_nu(nu) - Blackbody::new(t - dt).b_nu(nu))
-                / (2.0 * dt);
+            let fd =
+                (Blackbody::new(t + dt).b_nu(nu) - Blackbody::new(t - dt).b_nu(nu)) / (2.0 * dt);
             assert!(rel(Blackbody::new(t).db_nu_dt(nu), fd) < 1e-7, "nu={nu}");
         }
     }
 
+    #[cfg(feature = "ndarray")]
     #[test]
     fn frequency_integral_is_stefan_boltzmann() {
         let t = 300.0;
@@ -340,8 +342,7 @@ mod tests {
         // Deep Wien limit where 2 h nu^3 / (c^2 I_nu) overflows f64.
         let nu = 1e15_f64;
         let i_wien = 1e-305_f64;
-        let expected_t =
-            (H * nu / K) / ((2.0 * H / (C * C)).ln() + 3.0 * nu.ln() - i_wien.ln());
+        let expected_t = (H * nu / K) / ((2.0 * H / (C * C)).ln() + 3.0 * nu.ln() - i_wien.ln());
         assert!(rel(Blackbody::temperature_nu(nu, i_wien), expected_t) < 1e-12);
         let lam = 1e-5_f64;
         let expected_t_lam =
