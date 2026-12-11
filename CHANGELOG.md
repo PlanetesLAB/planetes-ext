@@ -2,6 +2,12 @@
 
 All notable changes to `planetes-ext` are documented in this file.
 
+## [1.15.0] - 2026-12-11
+
+### Removed
+
+- **Ng convergence acceleration (`special`):** Removed `ng_coefficients` (domain-specific statistical-equilibrium acceleration is now maintained directly in `tracer`).
+
 ## [1.14.0] - 2026-12-08
 
 ### Added
