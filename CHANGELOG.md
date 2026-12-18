@@ -2,6 +2,12 @@
 
 All notable changes to `planetes-ext` are documented in this file.
 
+## [1.15.2] - 2026-12-18
+
+### Changed
+
+- Added `cargo-deny` supply-chain configuration (`deny.toml`), a 28-day Cargo dependency cooldown (`.cargo/config.toml`), a weekly scheduled audit workflow, and `publish = false`.
+
 ## [1.15.0] - 2026-12-11
 
 ### Removed
