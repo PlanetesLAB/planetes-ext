@@ -1,6 +1,11 @@
 //! Linear algebra helpers for small dense systems.
 
-use crate::types::RMatrix;
+use ndarray::Data;
+use ndarray::{ArrayBase, Ix1, Ix2};
+
+use crate::types::{RMatrix, RVector};
+
+const MAX_JACOBI_SWEEPS: usize = 100;
 
 /// Solves the dense linear system $A x = b$ in place by Gaussian elimination
 /// with partial pivoting.
@@ -81,12 +86,427 @@ pub fn solve_linear(a: &mut RMatrix, b: &mut [f64]) -> bool {
     b.iter().all(|v| v.is_finite())
 }
 
+/// Dense real matrix factorizations, solves, conditioning, and sample
+/// covariance for 2D `ndarray` matrices and views.
+pub trait DenseMatrix {
+    /// Computes the lower-triangular Cholesky factor $L$ such that
+    /// $A = L L^{\top}$.
+    ///
+    /// Only the lower triangle of `self` is read. Returns `None` if any pivot
+    /// is non-positive or non-finite.
+    ///
+    /// # Panics
+    /// Panics if `self` is not square.
+    ///
+    /// # Examples
+    /// ```
+    /// use ndarray::array;
+    /// use planetes_ext::linalg::DenseMatrix;
+    ///
+    /// let a = array![[4.0, 2.0], [2.0, 2.0]];
+    /// let l = a.cholesky().unwrap();
+    /// assert!((l[(0, 0)] - 2.0).abs() < 1e-12);
+    /// assert!((l[(1, 0)] - 1.0).abs() < 1e-12);
+    /// assert!((l[(1, 1)] - 1.0).abs() < 1e-12);
+    /// ```
+    #[must_use]
+    fn cholesky(&self) -> Option<RMatrix>;
+
+    /// Solves the lower-triangular linear system $L y = b$ by forward
+    /// substitution.
+    ///
+    /// # Panics
+    /// Panics if `self` does not have shape `(rhs.len(), rhs.len())`.
+    ///
+    /// # Examples
+    /// ```
+    /// use ndarray::array;
+    /// use planetes_ext::linalg::DenseMatrix;
+    ///
+    /// let l = array![[2.0, 0.0], [1.0, 3.0]];
+    /// let b = array![4.0, 5.0];
+    /// let y = l.solve_lower_triangular(&b);
+    /// assert!((y[0] - 2.0).abs() < 1e-12);
+    /// assert!((y[1] - 1.0).abs() < 1e-12);
+    /// ```
+    #[must_use]
+    fn solve_lower_triangular<Sr: Data<Elem = f64>>(&self, rhs: &ArrayBase<Sr, Ix1>) -> RVector;
+
+    /// Computes the eigendecomposition $A = V \mathrm{diag}(\lambda) V^{\top}$
+    /// of a real symmetric matrix using cyclic Jacobi rotations.
+    ///
+    /// Eigenvalues are returned in descending order with corresponding
+    /// orthonormal eigenvectors stored as columns of $V$. Non-symmetric inputs
+    /// are symmetrized via $\frac{1}{2}(A + A^{\top})$.
+    ///
+    /// # Panics
+    /// Panics if `self` is not square.
+    ///
+    /// # Examples
+    /// ```
+    /// use ndarray::array;
+    /// use planetes_ext::linalg::DenseMatrix;
+    ///
+    /// let a = array![[3.0, 1.0], [1.0, 3.0]];
+    /// let (evals, _evecs) = a.symmetric_eigen();
+    /// assert!((evals[0] - 4.0).abs() < 1e-12);
+    /// assert!((evals[1] - 2.0).abs() < 1e-12);
+    /// ```
+    #[must_use]
+    fn symmetric_eigen(&self) -> (RVector, RMatrix);
+
+    /// Computes the 2-norm condition number
+    /// $\kappa_{2}(A) = \sigma_{\max} / \sigma_{\min}$ using one-sided Jacobi
+    /// SVD without forming $A^{\top} A$.
+    ///
+    /// Returns `f64::INFINITY` for empty, zero, non-finite, or rank-deficient
+    /// matrices.
+    ///
+    /// # Examples
+    /// ```
+    /// use ndarray::array;
+    /// use planetes_ext::linalg::DenseMatrix;
+    ///
+    /// let a = array![[10.0, 0.0], [0.0, 2.0]];
+    /// assert!((a.condition_number_2() - 5.0).abs() < 1e-12);
+    /// ```
+    #[must_use]
+    fn condition_number_2(&self) -> f64;
+
+    /// Computes the unbiased ($N - 1$ denominator) sample covariance matrix for
+    /// observations arranged as `(n_samples, ndim)`.
+    ///
+    /// Returns a `(ndim, ndim)` matrix filled with `f64::NAN` if
+    /// `self.nrows() <= 1`.
+    ///
+    /// # Examples
+    /// ```
+    /// use ndarray::array;
+    /// use planetes_ext::linalg::DenseMatrix;
+    ///
+    /// let x = array![[1.0, 2.0], [3.0, 5.0], [5.0, 11.0], [7.0, 10.0]];
+    /// let cov = x.sample_cov();
+    /// assert!((cov[(0, 0)] - 20.0 / 3.0).abs() < 1e-12);
+    /// ```
+    #[must_use]
+    fn sample_cov(&self) -> RMatrix;
+}
+
+impl<S> DenseMatrix for ArrayBase<S, Ix2>
+where
+    S: Data<Elem = f64>,
+{
+    fn cholesky(&self) -> Option<RMatrix> {
+        let (nrows, ncols) = self.dim();
+        assert_eq!(
+            nrows, ncols,
+            "matrix must be square, got ({nrows}, {ncols})"
+        );
+
+        let dim = nrows;
+        let mut factor = RMatrix::zeros((dim, dim));
+
+        for i in 0..dim {
+            for j in 0..i {
+                let mut sum = self[(i, j)];
+                for k in 0..j {
+                    sum -= factor[(i, k)] * factor[(j, k)];
+                }
+                factor[(i, j)] = sum / factor[(j, j)];
+            }
+
+            let mut diag = self[(i, i)];
+            for k in 0..i {
+                let entry = factor[(i, k)];
+                diag -= entry * entry;
+            }
+            if !(diag > 0.0 && diag.is_finite()) {
+                return None;
+            }
+            factor[(i, i)] = diag.sqrt();
+        }
+
+        Some(factor)
+    }
+
+    fn solve_lower_triangular<Sr: Data<Elem = f64>>(&self, rhs: &ArrayBase<Sr, Ix1>) -> RVector {
+        let dim = rhs.len();
+        assert_eq!(
+            self.dim(),
+            (dim, dim),
+            "lower-triangular matrix must have shape ({dim}, {dim}) matching rhs.len()"
+        );
+
+        let mut sol = RVector::zeros(dim);
+        for i in 0..dim {
+            let mut sum = rhs[i];
+            for j in 0..i {
+                sum -= self[(i, j)] * sol[j];
+            }
+            sol[i] = sum / self[(i, i)];
+        }
+        sol
+    }
+
+    fn symmetric_eigen(&self) -> (RVector, RMatrix) {
+        let (dim, ncols) = self.dim();
+        assert_eq!(dim, ncols, "matrix must be square, got ({dim}, {ncols})");
+
+        if dim == 0 {
+            return (RVector::zeros(0), RMatrix::zeros((0, 0)));
+        }
+
+        let mut mat = RMatrix::zeros((dim, dim));
+        let mut scale = 0.0f64;
+        for i in 0..dim {
+            let diag = self[(i, i)];
+            mat[(i, i)] = diag;
+            scale = scale.max(diag.abs());
+            for j in (i + 1)..dim {
+                let sym = f64::midpoint(self[(i, j)], self[(j, i)]);
+                mat[(i, j)] = sym;
+                mat[(j, i)] = sym;
+                scale = scale.max(sym.abs());
+            }
+        }
+
+        let mut basis = RMatrix::eye(dim);
+        if dim == 1 || scale == 0.0 {
+            let evals = RVector::from_iter((0..dim).map(|i| mat[(i, i)]));
+            return (evals, basis);
+        }
+
+        let tol = 1e-15 * scale;
+
+        for _ in 0..MAX_JACOBI_SWEEPS {
+            let mut max_off = 0.0f64;
+            for p in 0..dim {
+                for q in (p + 1)..dim {
+                    max_off = max_off.max(mat[(p, q)].abs());
+                }
+            }
+            if max_off <= tol {
+                break;
+            }
+
+            for p in 0..dim {
+                for q in (p + 1)..dim {
+                    let apq = mat[(p, q)];
+                    if apq.abs() <= tol {
+                        continue;
+                    }
+
+                    let app = mat[(p, p)];
+                    let aqq = mat[(q, q)];
+                    let tau = (aqq - app) / (2.0 * apq);
+                    let tan = if tau >= 0.0 {
+                        1.0 / (tau + tau.hypot(1.0))
+                    } else {
+                        -1.0 / (-tau + tau.hypot(1.0))
+                    };
+                    let cos = 1.0 / tan.hypot(1.0);
+                    let sin = tan * cos;
+                    let rho = sin / (1.0 + cos);
+
+                    mat[(p, p)] = app - tan * apq;
+                    mat[(q, q)] = aqq + tan * apq;
+                    mat[(p, q)] = 0.0;
+                    mat[(q, p)] = 0.0;
+
+                    for row in 0..dim {
+                        if row == p || row == q {
+                            continue;
+                        }
+                        let mp = mat[(row, p)];
+                        let mq = mat[(row, q)];
+                        let new_p = mp - sin * (mq + rho * mp);
+                        let new_q = mq + sin * (mp - rho * mq);
+                        mat[(row, p)] = new_p;
+                        mat[(p, row)] = new_p;
+                        mat[(row, q)] = new_q;
+                        mat[(q, row)] = new_q;
+                    }
+
+                    for row in 0..dim {
+                        let vp = basis[(row, p)];
+                        let vq = basis[(row, q)];
+                        basis[(row, p)] = vp - sin * (vq + rho * vp);
+                        basis[(row, q)] = vq + sin * (vp - rho * vq);
+                    }
+                }
+            }
+        }
+
+        let mut order: Vec<usize> = (0..dim).collect();
+        order.sort_by(|&i, &j| mat[(j, j)].total_cmp(&mat[(i, i)]));
+
+        let mut evals = RVector::zeros(dim);
+        let mut evecs = RMatrix::zeros((dim, dim));
+        for (dst, &src) in order.iter().enumerate() {
+            evals[dst] = mat[(src, src)];
+            for row in 0..dim {
+                evecs[(row, dst)] = basis[(row, src)];
+            }
+        }
+
+        (evals, evecs)
+    }
+
+    fn condition_number_2(&self) -> f64 {
+        let (nrows, ncols) = self.dim();
+        if nrows == 0 || ncols == 0 {
+            return f64::INFINITY;
+        }
+
+        let mut max_abs = 0.0f64;
+        for &val in self {
+            if !val.is_finite() {
+                return f64::INFINITY;
+            }
+            max_abs = max_abs.max(val.abs());
+        }
+        if max_abs == 0.0 {
+            return f64::INFINITY;
+        }
+
+        // Store the nvecs = min(nrows, ncols) active vectors as contiguous rows
+        // of length vec_len = max(nrows, ncols), rescaled by 1 / max_abs to
+        // prevent overflow or underflow in inner products.
+        let inv_scale = 1.0 / max_abs;
+        let (nvecs, vec_len, mut rows) = if nrows >= ncols {
+            let mut buf = vec![0.0f64; ncols * nrows];
+            for col in 0..ncols {
+                let row_start = col * nrows;
+                for row in 0..nrows {
+                    buf[row_start + row] = self[(row, col)] * inv_scale;
+                }
+            }
+            (ncols, nrows, buf)
+        } else {
+            let mut buf = vec![0.0f64; nrows * ncols];
+            for row in 0..nrows {
+                let row_start = row * ncols;
+                for col in 0..ncols {
+                    buf[row_start + col] = self[(row, col)] * inv_scale;
+                }
+            }
+            (nrows, ncols, buf)
+        };
+
+        let ortho_tol = 1e-14;
+
+        for _ in 0..MAX_JACOBI_SWEEPS {
+            let mut rotated = false;
+
+            for p in 0..nvecs {
+                for q in (p + 1)..nvecs {
+                    let (left, right) = rows.split_at_mut(q * vec_len);
+                    let wp = &mut left[p * vec_len..(p + 1) * vec_len];
+                    let wq = &mut right[..vec_len];
+
+                    let mut alpha = 0.0f64;
+                    let mut beta = 0.0f64;
+                    let mut gamma = 0.0f64;
+                    for (&xp, &yq) in wp.iter().zip(wq.iter()) {
+                        alpha += xp * xp;
+                        beta += yq * yq;
+                        gamma += xp * yq;
+                    }
+
+                    if alpha == 0.0 || beta == 0.0 {
+                        continue;
+                    }
+                    if gamma.abs() <= ortho_tol * (alpha * beta).sqrt() {
+                        continue;
+                    }
+
+                    rotated = true;
+                    let zeta = (beta - alpha) / (2.0 * gamma);
+                    let tan = if zeta >= 0.0 {
+                        1.0 / (zeta + zeta.hypot(1.0))
+                    } else {
+                        -1.0 / (-zeta + zeta.hypot(1.0))
+                    };
+                    let cos = 1.0 / tan.hypot(1.0);
+                    let sin = cos * tan;
+
+                    for (x_slot, y_slot) in wp.iter_mut().zip(wq.iter_mut()) {
+                        let xp = *x_slot;
+                        let yq = *y_slot;
+                        *x_slot = cos * xp - sin * yq;
+                        *y_slot = sin * xp + cos * yq;
+                    }
+                }
+            }
+
+            if !rotated {
+                break;
+            }
+        }
+
+        let mut sigma_max = 0.0f64;
+        let mut sigma_min = f64::INFINITY;
+        for j in 0..nvecs {
+            let vec = &rows[j * vec_len..(j + 1) * vec_len];
+            let norm = vec.iter().map(|&val| val * val).sum::<f64>().sqrt();
+            sigma_max = sigma_max.max(norm);
+            sigma_min = sigma_min.min(norm);
+        }
+
+        if sigma_min == 0.0 || sigma_max == 0.0 {
+            f64::INFINITY
+        } else {
+            sigma_max / sigma_min
+        }
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn sample_cov(&self) -> RMatrix {
+        let (nsamples, ndim) = self.dim();
+        if nsamples <= 1 {
+            return RMatrix::from_elem((ndim, ndim), f64::NAN);
+        }
+
+        let inv_n = 1.0 / (nsamples as f64);
+        let mut mean = RVector::zeros(ndim);
+        for i in 0..nsamples {
+            for j in 0..ndim {
+                mean[j] += self[(i, j)];
+            }
+        }
+        mean *= inv_n;
+
+        let inv_dof = 1.0 / ((nsamples - 1) as f64);
+        let mut cov = RMatrix::zeros((ndim, ndim));
+        for i in 0..nsamples {
+            for j in 0..ndim {
+                let dj = self[(i, j)] - mean[j];
+                for k in j..ndim {
+                    cov[(j, k)] += dj * (self[(i, k)] - mean[k]);
+                }
+            }
+        }
+
+        for j in 0..ndim {
+            cov[(j, j)] *= inv_dof;
+            for k in (j + 1)..ndim {
+                let val = cov[(j, k)] * inv_dof;
+                cov[(j, k)] = val;
+                cov[(k, j)] = val;
+            }
+        }
+
+        cov
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use ndarray::array;
 
+    use super::DenseMatrix;
     use super::solve_linear;
-    use crate::types::RMatrix;
+    use crate::types::{RMatrix, RVector};
 
     #[test]
     fn solves_system_requiring_partial_pivoting() {
@@ -123,5 +543,164 @@ mod tests {
         assert!(solve_linear(&mut a, &mut b));
         assert!((b[0] - 1.0 / 3.0).abs() < 1e-14);
         assert!((b[1] - 2.0 / 3.0).abs() < 1e-14);
+    }
+
+    #[test]
+    fn cholesky_reconstructs_spd_matrix() {
+        let a = array![
+            [4.0, 12.0, -16.0],
+            [12.0, 37.0, -43.0],
+            [-16.0, -43.0, 98.0]
+        ];
+        let l = a.cholesky().expect("SPD matrix should factorize");
+        let expected = array![[2.0, 0.0, 0.0], [6.0, 1.0, 0.0], [-8.0, 5.0, 3.0]];
+
+        for ((i, j), &val) in l.indexed_iter() {
+            assert!((val - expected[(i, j)]).abs() < 1e-13);
+        }
+
+        let recon = l.dot(&l.t());
+        for ((i, j), &val) in recon.indexed_iter() {
+            assert!((val - a[(i, j)]).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn cholesky_returns_none_for_non_spd() {
+        let non_spd = array![[1.0, 2.0], [2.0, 1.0]];
+        assert!(non_spd.cholesky().is_none());
+
+        let singular = array![[1.0, 1.0], [1.0, 1.0]];
+        assert!(singular.view().cholesky().is_none());
+    }
+
+    #[test]
+    fn forward_substitution_solves_lower_triangular_system() {
+        let l = array![[2.0, 0.0, 0.0], [6.0, 1.0, 0.0], [-8.0, 5.0, 3.0]];
+        let x_true = array![1.5, -2.0, 4.25];
+        let b = l.dot(&x_true);
+
+        let x = l.solve_lower_triangular(&b);
+        for (&got, &want) in x.iter().zip(x_true.iter()) {
+            assert!((got - want).abs() < 1e-13);
+        }
+
+        let x_view = l.view().solve_lower_triangular(&b.view());
+        assert_eq!(x, x_view);
+    }
+
+    #[test]
+    fn symmetric_eigen_reconstructs_full_and_rank_deficient_psd() {
+        let a = array![[5.0, 2.0, -1.0], [2.0, 4.0, 1.5], [-1.0, 1.5, 3.0]];
+        let (evals, evecs) = a.symmetric_eigen();
+
+        assert!(evals[0] >= evals[1] && evals[1] >= evals[2]);
+
+        let vtv = evecs.t().dot(&evecs);
+        for ((i, j), &val) in vtv.indexed_iter() {
+            let target = if i == j { 1.0 } else { 0.0 };
+            assert!((val - target).abs() < 1e-13);
+        }
+
+        let mut scaled = evecs.clone();
+        for j in 0..3 {
+            for i in 0..3 {
+                scaled[(i, j)] *= evals[j];
+            }
+        }
+        let recon = scaled.dot(&evecs.t());
+        for ((i, j), &val) in recon.indexed_iter() {
+            assert!((val - a[(i, j)]).abs() < 1e-12);
+        }
+
+        let u = array![1.0, -2.0, 2.0];
+        let mut psd = RMatrix::zeros((3, 3));
+        for i in 0..3 {
+            for j in 0..3 {
+                psd[(i, j)] = u[i] * u[j];
+            }
+        }
+        let (psd_evals, psd_evecs) = psd.symmetric_eigen();
+        assert!((psd_evals[0] - 9.0).abs() < 1e-12);
+        assert!(psd_evals[1].abs() < 1e-12);
+        assert!(psd_evals[2].abs() < 1e-12);
+
+        let mut psd_scaled = psd_evecs.clone();
+        for j in 0..3 {
+            for i in 0..3 {
+                psd_scaled[(i, j)] *= psd_evals[j].max(0.0);
+            }
+        }
+        let psd_recon = psd_scaled.dot(&psd_evecs.t());
+        for ((i, j), &val) in psd_recon.indexed_iter() {
+            assert!((val - psd[(i, j)]).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn condition_number_matches_exact_singular_values() {
+        let theta = 0.7f64;
+        let phi = -1.1f64;
+        let u = array![
+            [theta.cos(), -theta.sin(), 0.0],
+            [theta.sin(), theta.cos(), 0.0],
+            [0.0, 0.0, 1.0]
+        ];
+        let v = array![
+            [1.0, 0.0, 0.0],
+            [0.0, phi.cos(), -phi.sin()],
+            [0.0, phi.sin(), phi.cos()]
+        ];
+
+        for &target_cond in &[1.0f64, 1e4, 1e8, 1e10] {
+            let mid = target_cond.sqrt();
+            let s = array![[target_cond, 0.0, 0.0], [0.0, mid, 0.0], [0.0, 0.0, 1.0]];
+            let a = u.dot(&s).dot(&v.t());
+            let cond = a.condition_number_2();
+            let rel_err = (cond - target_cond).abs() / target_cond;
+            assert!(
+                rel_err < 1e-4,
+                "target_cond={target_cond}, got={cond}, rel_err={rel_err}"
+            );
+        }
+    }
+
+    #[test]
+    fn condition_number_handles_rectangular_extreme_scale_and_rank_deficient() {
+        let tall = array![[10.0, 0.0], [0.0, 2.0], [0.0, 0.0], [0.0, 0.0]];
+        assert!((tall.condition_number_2() - 5.0).abs() < 1e-12);
+        assert!((tall.t().condition_number_2() - 5.0).abs() < 1e-12);
+
+        let huge = &tall * 1e200;
+        assert!((huge.condition_number_2() - 5.0).abs() < 1e-12);
+        let tiny = &tall * 1e-200;
+        assert!((tiny.condition_number_2() - 5.0).abs() < 1e-12);
+
+        let mut centered = array![[1.0, 2.0, 3.0], [4.0, 5.0, 9.0], [7.0, 8.0, 15.0]];
+        for j in 0..3 {
+            let mean: f64 = centered.column(j).mean().unwrap();
+            for i in 0..3 {
+                centered[(i, j)] -= mean;
+            }
+        }
+        assert!(centered.condition_number_2() > 1e14);
+
+        let zero = RMatrix::zeros((3, 3));
+        assert!(zero.condition_number_2().is_infinite());
+    }
+
+    #[test]
+    fn sample_cov_matches_unbiased_formula() {
+        let x = array![[1.0, 2.0], [3.0, 5.0], [5.0, 11.0], [7.0, 10.0]];
+        let cov = x.sample_cov();
+        assert!((cov[(0, 0)] - 20.0 / 3.0).abs() < 1e-13);
+        assert!((cov[(1, 1)] - 54.0 / 3.0).abs() < 1e-13);
+        assert!((cov[(0, 1)] - 30.0 / 3.0).abs() < 1e-13);
+        assert!((cov[(1, 0)] - 30.0 / 3.0).abs() < 1e-13);
+
+        let single = RVector::from_vec(vec![1.0, 2.0])
+            .into_shape_with_order((1, 2))
+            .unwrap();
+        assert!(single.sample_cov()[(0, 0)].is_nan());
     }
 }
