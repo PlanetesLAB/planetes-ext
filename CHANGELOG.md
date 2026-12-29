@@ -2,6 +2,16 @@
 
 All notable changes to `planetes-ext` are documented in this file.
 
+## [1.16.0] - 2026-12-29
+
+### Added
+
+- **Dense matrix trait (`linalg`):** Added `DenseMatrix` implemented for `ArrayBase<S, Ix2>` (`f64`) providing `cholesky`, `solve_lower_triangular`, `symmetric_eigen`, `condition_number_2`, and `sample_cov`.
+
+### Changed
+
+- **Blackbody Wien-tail shortcuts (`physics`):** Added exact IEEE-754 underflow and deep-Wien shortcuts to `Blackbody::b_nu`, `Blackbody::b_lambda`, and `db/dT` derivatives.
+
 ## [1.15.2] - 2026-12-18
 
 ### Changed
