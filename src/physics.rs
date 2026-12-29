@@ -54,6 +54,9 @@ impl Blackbody {
     #[inline]
     pub fn b_nu(&self, nu: f64) -> f64 {
         let x = self.h_over_kt * nu;
+        if x > 710.0 {
+            return 0.0;
+        }
         2.0 * H / (C * C) * nu * nu * nu / x.exp_m1()
     }
 
@@ -63,6 +66,9 @@ impl Blackbody {
     #[inline]
     pub fn b_lambda(&self, lam: f64) -> f64 {
         let x = self.h_over_kt * C / lam;
+        if x > 710.0 {
+            return 0.0;
+        }
         2.0 * H * C * C / lam.powi(5) / x.exp_m1()
     }
 
@@ -151,8 +157,11 @@ pub fn photon_occupation(nu: f64, j_nu: f64) -> f64 {
 /// overflow for large $x$.
 #[inline]
 fn x_squared_exp_ratio(x: f64) -> f64 {
-    if x.is_infinite() {
+    if x > 745.0 {
         return 0.0;
+    }
+    if x > 40.0 {
+        return x * x * (-x).exp();
     }
     let em1 = (-x).exp_m1();
     x * x * (-x).exp() / (em1 * em1)
@@ -248,6 +257,29 @@ mod tests {
         let bb = Blackbody::new(1.0);
         assert_eq!(bb.b_nu(1e15), 0.0);
         assert_eq!(bb.db_nu_dt(1e15), 0.0);
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp)]
+    fn wien_tail_fast_paths_match_exact_formula() {
+        for &x in &[39.9_f64, 40.0, 40.0001, 50.0, 300.0, 700.0, 740.0] {
+            let em1 = (-x).exp_m1();
+            let exact = x * x * (-x).exp() / (em1 * em1);
+            assert_eq!(x_squared_exp_ratio(x), exact, "x={x}");
+        }
+        assert!(x_squared_exp_ratio(740.0) > 0.0);
+        assert_eq!(x_squared_exp_ratio(745.1), 0.0);
+        assert_eq!(x_squared_exp_ratio(f64::INFINITY), 0.0);
+
+        let t = 100.0;
+        let bb = Blackbody::new(t);
+        let nu_per_x = K * t / H;
+        assert!(bb.b_nu(700.0 * nu_per_x) > 0.0);
+        assert_eq!(bb.b_nu(710.1 * nu_per_x), 0.0);
+        let lam_below = C / (700.0 * nu_per_x);
+        let lam_above = C / (710.1 * nu_per_x);
+        assert!(bb.b_lambda(lam_below) > 0.0);
+        assert_eq!(bb.b_lambda(lam_above), 0.0);
     }
 
     #[test]
