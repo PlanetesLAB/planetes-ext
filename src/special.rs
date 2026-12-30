@@ -590,3 +590,233 @@ pub mod legendre {
         }
     }
 }
+
+pub mod voigt {
+    //! Voigt profile function $H(x, y)$.
+
+    #![allow(clippy::unreadable_literal)]
+
+    use std::f64::consts::{FRAC_1_PI, FRAC_2_SQRT_PI};
+
+    const W: &[f64] = &[
+        0.4622436700,
+        0.2866755050,
+        0.1090172060,
+        0.02481052090,
+        0.003243773340,
+        0.0002283386360,
+        7.80255648e-6,
+        1.08606937e-7,
+        4.39934099e-10,
+        2.22939365e-13,
+    ];
+
+    const T: &[f64] = &[
+        0.2453407080,
+        0.7374737290,
+        1.234076220,
+        1.738537710,
+        2.254974000,
+        2.788806060,
+        3.347854570,
+        3.944764040,
+        4.603682450,
+        5.387480890,
+    ];
+
+    const PARENT: &[f64] = &[
+        0.1999999999972224,
+        -0.1840000000029998,
+        0.1558399999965025,
+        -0.1216640000043988,
+        0.0877081599940391,
+        -0.0585141248086907,
+        0.0362157301623914,
+        -0.0208497654398036,
+        0.0111960116346270,
+        -0.56231896167109e-2,
+        0.26487634172265e-2,
+        -0.11732670757704e-2,
+        0.4899519978088e-3,
+        -0.1933630801528e-3,
+        0.722877446788e-4,
+        -0.256555124979e-4,
+        0.86620736841e-5,
+        -0.27876379719e-5,
+        0.8566873627e-6,
+        -0.2518433784e-6,
+        0.709360221e-7,
+        -0.191732257e-7,
+        0.49801256e-8,
+        -0.12447734e-8,
+        0.2997777e-9,
+        -0.696450e-10,
+        0.156262e-10,
+        -0.33897e-11,
+        0.7116e-12,
+        -0.1447e-12,
+        0.285e-13,
+        -0.55e-14,
+        0.10e-14,
+        -0.2e-15,
+    ];
+
+    fn k1(x: f64, y: f64) -> f64 {
+        let tmp = (x + y) * (x - y);
+        let u1 = if tmp >= 222.0 {
+            0.0
+        } else {
+            (-tmp).exp() * (2.0 * y * x).cos()
+        };
+
+        let (mut dno1, mut dno2) = if x <= 5.0 {
+            let mut bno1 = 0.0;
+            let mut bno2 = 0.0;
+
+            let x1 = x / 5.0;
+            let coef = 4.0 * x1 * x1 - 2.0;
+            let mut bn = 0.0;
+
+            for &val in PARENT.iter().rev() {
+                bn = coef * bno1 - bno2 + val;
+                bno2 = bno1;
+                bno1 = bn;
+            }
+
+            let f = x1 * (bn - bno2);
+            (1.0 - 2.0 * x * f, f)
+        } else {
+            let xx = 1.0 / (x * x);
+            let dno1 = -xx
+                * (0.5
+                    + xx * (0.75
+                        + xx * (1.875
+                            + xx * (6.5625
+                                + xx * (29.53125 + xx * (162.4218 + xx * (1055.7421)))))));
+            let dno2 = (1.0 - dno1) / (2.0 * x);
+            (dno1, dno2)
+        };
+
+        let mut funct = y * dno1;
+        if y > 1e-8 {
+            let mut q = 1.0;
+            let mut yn = y;
+            for i in 2..100 {
+                let dn = -2.0 * (x * dno1 + dno2) / f64::from(i);
+                dno2 = dno1;
+                dno1 = dn;
+                if i % 2 == 1 {
+                    q = -q;
+                    yn *= y * y;
+                    let g = dn * yn;
+                    funct += q * g;
+                    if (g / funct).abs() <= 1e-10 {
+                        break;
+                    }
+                }
+            }
+        }
+
+        u1 - FRAC_2_SQRT_PI * funct
+    }
+
+    fn k2(x: f64, y: f64) -> f64 {
+        let mut g = 0.0;
+        for i in 0..10 {
+            let r = T[i] - x;
+            let s = T[i] + x;
+            g += W[i]
+                * (4.0 * T[i] * T[i] - 2.0)
+                * (r * (r / y).atan() + s * (s / y).atan()
+                    - 0.5 * y * ((r.powi(2) + y.powi(2)).ln() + (s.powi(2) + y.powi(2)).ln()));
+        }
+
+        FRAC_1_PI * g
+    }
+
+    fn k3(x: f64, y: f64) -> f64 {
+        let mut g = 0.0;
+        for i in 0..10 {
+            g += W[i]
+                * (1.0 / ((x - T[i]).powi(2) + y.powi(2)) + 1.0 / ((x + T[i]).powi(2) + y.powi(2)));
+        }
+
+        FRAC_1_PI * g * y
+    }
+
+    /// Evaluates the Voigt function
+    ///
+    /// $$
+    /// H(x, y) = \frac{y}{\pi} \int_{-\infty}^{\infty} \frac{e^{-t^{2}}}{(x - t)^{2} + y^{2}}\,\mathrm{d}t
+    /// $$
+    ///
+    /// for dimensionless frequency offset $x \ge 0$ and damping parameter $y \ge 0$.
+    ///
+    /// # Examples
+    /// ```
+    /// use planetes_ext::special::voigt;
+    ///
+    /// assert!((voigt::scalar(0.0, 0.0) - 1.0).abs() < 1e-12);
+    /// assert!((voigt::scalar(1.0, 0.0) - (-1.0_f64).exp()).abs() < 1e-12);
+    /// ```
+    #[must_use]
+    pub fn scalar(x: f64, y: f64) -> f64 {
+        if (y < 1.0 && x < 4.0) || (y < 1.8 / (1.0 + x) && x > 4.0) {
+            k1(x, y)
+        } else if y > 1.0 && y <= 2.5 && x <= 4.0 {
+            k2(x, y)
+        } else {
+            k3(x, y)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::f64::consts::PI;
+
+        use super::scalar;
+
+        #[test]
+        fn gaussian_limit_at_zero_damping() {
+            for x in [0.0_f64, 0.5, 1.0, 2.5, 3.5, 6.0] {
+                let expected = (-x * x).exp();
+                let got = scalar(x, 0.0);
+                assert!(
+                    (got - expected).abs() < 1e-12,
+                    "x={x}: expected {expected}, got {got}"
+                );
+            }
+        }
+
+        #[test]
+        fn origin_matches_scaled_erfc_across_all_regimes() {
+            // Exact values of exp(y^2) * erfc(y) across k1 (y < 1), k2 (1 < y <= 2.5), k3 (y > 2.5).
+            let cases = [
+                (0.01, 0.988_815_565_065_978),
+                (0.5, 0.615_690_344_192_926),
+                (1.5, 0.321_585_421_692_431),
+                (2.0, 0.255_395_676_310_506),
+                (5.0, 0.110_704_636_708_906),
+            ];
+            for (y, expected) in cases {
+                let got = scalar(0.0, y);
+                assert!(
+                    (got - expected).abs() < 1e-6 * expected,
+                    "y={y}: expected {expected}, got {got}"
+                );
+            }
+        }
+
+        #[test]
+        fn lorentzian_far_wing_asymptotics() {
+            let x = 100.0;
+            let y = 0.1;
+            let expected = y / (PI.sqrt() * x * x);
+            let got = scalar(x, y);
+            assert!(
+                (got - expected).abs() < 1e-3 * expected,
+                "expected {expected}, got {got}"
+            );
+        }
+    }
+}
