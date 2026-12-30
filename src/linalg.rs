@@ -1,4 +1,4 @@
-//! Linear algebra helpers for small dense systems.
+//! Linear algebra helpers for small dense and tridiagonal systems.
 
 use ndarray::Data;
 use ndarray::{ArrayBase, Ix1, Ix2};
@@ -84,6 +84,148 @@ pub fn solve_linear(a: &mut RMatrix, b: &mut [f64]) -> bool {
     }
 
     b.iter().all(|v| v.is_finite())
+}
+
+/// Reusable Thomas-algorithm factorization for a general tridiagonal system
+/// $a_{i} x_{i-1} + b_{i} x_{i} + c_{i} x_{i+1} = d_{i}$.
+///
+/// Factoring once with [`Self::factor`] stores the elimination multipliers so multiple
+/// right-hand sides sharing the same matrix can be solved in $O(N)$ without reallocating.
+/// No pivoting is performed; the matrix must be diagonally dominant or otherwise well
+/// conditioned without zero pivots.
+#[derive(Debug, Default, Clone)]
+pub struct TridiagonalSolver {
+    lower: Vec<f64>,
+    upper_factor: Vec<f64>,
+    inv_pivot: Vec<f64>,
+}
+
+impl TridiagonalSolver {
+    /// Creates an empty tridiagonal solver.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates a tridiagonal solver with preallocated storage for systems of size `n`.
+    #[must_use]
+    pub fn with_capacity(n: usize) -> Self {
+        Self {
+            lower: Vec::with_capacity(n),
+            upper_factor: Vec::with_capacity(n),
+            inv_pivot: Vec::with_capacity(n),
+        }
+    }
+
+    /// Factors the tridiagonal matrix with subdiagonal `lower` ($a_{i}$, `lower[0]` unused),
+    /// main diagonal `diag` ($b_{i}$), and superdiagonal `upper` ($c_{i}$, `upper[n - 1]` unused).
+    ///
+    /// Returns `true` on success, or `false` if any pivot is zero or non-finite.
+    ///
+    /// # Panics
+    /// Panics if `lower`, `diag`, and `upper` do not all have the same length.
+    ///
+    /// # Examples
+    /// ```
+    /// use planetes_ext::linalg::TridiagonalSolver;
+    ///
+    /// let lower = [0.0, -1.0, -1.0];
+    /// let diag = [2.0, 2.0, 2.0];
+    /// let upper = [-1.0, -1.0, 0.0];
+    /// let mut solver = TridiagonalSolver::new();
+    /// assert!(solver.factor(&lower, &diag, &upper));
+    ///
+    /// let mut rhs = [1.0, 0.0, 1.0];
+    /// solver.solve_in_place(&mut rhs);
+    /// for x in rhs {
+    ///     assert!((x - 1.0).abs() < 1e-12);
+    /// }
+    /// ```
+    #[must_use]
+    pub fn factor(&mut self, lower: &[f64], diag: &[f64], upper: &[f64]) -> bool {
+        let n = diag.len();
+        assert_eq!(
+            lower.len(),
+            n,
+            "lower diagonal length {} must match diag length {n}",
+            lower.len()
+        );
+        assert_eq!(
+            upper.len(),
+            n,
+            "upper diagonal length {} must match diag length {n}",
+            upper.len()
+        );
+
+        self.lower.clear();
+        self.upper_factor.clear();
+        self.inv_pivot.clear();
+        if n == 0 {
+            return true;
+        }
+
+        let d0 = diag[0];
+        if !d0.is_finite() || d0 == 0.0 {
+            return false;
+        }
+        let inv0 = 1.0 / d0;
+        self.lower.push(0.0);
+        self.inv_pivot.push(inv0);
+        self.upper_factor.push(upper[0] * inv0);
+
+        for i in 1..n {
+            let denom = diag[i] - lower[i] * self.upper_factor[i - 1];
+            if !denom.is_finite() || denom == 0.0 {
+                self.lower.clear();
+                self.upper_factor.clear();
+                self.inv_pivot.clear();
+                return false;
+            }
+            let inv = 1.0 / denom;
+            self.lower.push(lower[i]);
+            self.inv_pivot.push(inv);
+            self.upper_factor.push(upper[i] * inv);
+        }
+        true
+    }
+
+    /// Solves the factored system $A x = d$ in place, overwriting `rhs` with $x$.
+    ///
+    /// Allocates no heap memory.
+    ///
+    /// # Panics
+    /// Panics if `rhs.len()` does not match the factored system size.
+    pub fn solve_in_place(&self, rhs: &mut [f64]) {
+        let n = self.inv_pivot.len();
+        assert_eq!(
+            rhs.len(),
+            n,
+            "rhs length {} must match factored system size {n}",
+            rhs.len()
+        );
+        if n == 0 {
+            return;
+        }
+
+        rhs[0] *= self.inv_pivot[0];
+        for i in 1..n {
+            rhs[i] = (rhs[i] - self.lower[i] * rhs[i - 1]) * self.inv_pivot[i];
+        }
+        for i in (0..n - 1).rev() {
+            rhs[i] -= self.upper_factor[i] * rhs[i + 1];
+        }
+    }
+
+    /// Solves the factored system $A x = d$, writing $x$ into `out` without modifying `rhs`.
+    ///
+    /// Allocates no heap memory.
+    ///
+    /// # Panics
+    /// Panics if `rhs.len()` or `out.len()` does not match the factored system size.
+    pub fn solve_into(&self, rhs: &[f64], out: &mut [f64]) {
+        out.copy_from_slice(rhs);
+        self.solve_in_place(out);
+    }
 }
 
 /// Dense real matrix factorizations, solves, conditioning, and sample
@@ -505,6 +647,7 @@ mod tests {
     use ndarray::array;
 
     use super::DenseMatrix;
+    use super::TridiagonalSolver;
     use super::solve_linear;
     use crate::types::{RMatrix, RVector};
 
@@ -702,5 +845,49 @@ mod tests {
             .into_shape_with_order((1, 2))
             .unwrap();
         assert!(single.sample_cov()[(0, 0)].is_nan());
+    }
+
+    #[test]
+    fn tridiagonal_solver_reuses_factorization_across_rhs() {
+        let lower = [0.0, -0.4, -0.7, -0.2, -0.5];
+        let diag = [2.5, 3.1, 2.8, 3.4, 2.2];
+        let upper = [-0.6, -0.3, -0.5, -0.8, 0.0];
+
+        let mut solver = TridiagonalSolver::with_capacity(diag.len());
+        assert!(solver.factor(&lower, &diag, &upper));
+
+        for x_true in [[1.0, -2.5, 0.75, 4.0, -1.25], [0.2, 0.4, 0.6, 0.8, 1.0]] {
+            let mut rhs = [0.0; 5];
+            for i in 0..5 {
+                rhs[i] = diag[i] * x_true[i];
+                if i > 0 {
+                    rhs[i] += lower[i] * x_true[i - 1];
+                }
+                if i + 1 < 5 {
+                    rhs[i] += upper[i] * x_true[i + 1];
+                }
+            }
+
+            let mut out = [0.0; 5];
+            solver.solve_into(&rhs, &mut out);
+            for (&got, &want) in out.iter().zip(&x_true) {
+                assert!((got - want).abs() < 1e-13);
+            }
+        }
+    }
+
+    #[test]
+    fn tridiagonal_solver_handles_empty_single_and_singular() {
+        let mut solver = TridiagonalSolver::new();
+        assert!(solver.factor(&[], &[], &[]));
+        let mut empty: [f64; 0] = [];
+        solver.solve_in_place(&mut empty);
+
+        assert!(solver.factor(&[0.0], &[4.0], &[0.0]));
+        let mut single = [10.0];
+        solver.solve_in_place(&mut single);
+        assert!((single[0] - 2.5).abs() < 1e-15);
+
+        assert!(!solver.factor(&[0.0, 1.0], &[1.0, 1.0], &[1.0, 0.0]));
     }
 }
