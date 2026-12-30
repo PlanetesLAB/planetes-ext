@@ -529,6 +529,225 @@ impl FluxTridiagonalSolver {
     }
 }
 
+/// Reusable dense $P A = L U$ factorization with partial pivoting.
+///
+/// Factoring a square matrix once with [`Self::factor`] or [`Self::factor_matrix`] allows
+/// solving $A x = b$ for any number of right-hand sides in $O(N^{2})$ without
+/// re-factoring or reallocating.
+#[derive(Debug, Default, Clone)]
+pub struct LuFactor {
+    dim: usize,
+    lu: Vec<f64>,
+    pivots: Vec<usize>,
+}
+
+impl LuFactor {
+    /// Creates an empty LU factorization.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates an LU factorization with preallocated storage for $n \times n$ matrices.
+    #[must_use]
+    pub fn with_capacity(n: usize) -> Self {
+        Self {
+            dim: 0,
+            lu: Vec::with_capacity(n * n),
+            pivots: Vec::with_capacity(n),
+        }
+    }
+
+    /// Dimension $N$ of the currently factored matrix.
+    #[must_use]
+    pub fn dim(&self) -> usize {
+        self.dim
+    }
+
+    /// Row permutation indices $P$ of the currently factored matrix, where row $i$ of $P A$
+    /// is row `pivots()[i]` of $A$.
+    #[must_use]
+    pub fn pivots(&self) -> &[usize] {
+        &self.pivots
+    }
+
+    /// Factors an $n \times n$ row-major matrix $A$ into $P A = L U$ with partial pivoting.
+    ///
+    /// Returns `true` on success, or `false` if $A$ is singular or contains non-finite
+    /// pivots.
+    ///
+    /// # Panics
+    /// Panics if `row_major.len() != n * n`.
+    ///
+    /// # Examples
+    /// ```
+    /// use planetes_ext::linalg::LuFactor;
+    ///
+    /// let a = [0.0, 2.0, 1.0, 1.0, -2.0, -3.0, -1.0, 1.0, 2.0];
+    /// let mut lu = LuFactor::new();
+    /// assert!(lu.factor(3, &a));
+    ///
+    /// let mut x = [0.0; 3];
+    /// lu.solve_into(&[-8.0, 0.0, 3.0], &mut x);
+    /// assert!((x[0] - (-4.0)).abs() < 1e-12);
+    /// assert!((x[1] - (-5.0)).abs() < 1e-12);
+    /// assert!((x[2] - 2.0).abs() < 1e-12);
+    /// ```
+    #[must_use]
+    pub fn factor(&mut self, n: usize, row_major: &[f64]) -> bool {
+        assert_eq!(
+            row_major.len(),
+            n * n,
+            "row_major length {} must equal n * n ({})",
+            row_major.len(),
+            n * n
+        );
+        self.lu.clear();
+        self.lu.extend_from_slice(row_major);
+        self.factor_loaded(n)
+    }
+
+    /// Factors a square 2D `ndarray` matrix or view $A$ into $P A = L U$ with partial
+    /// pivoting.
+    ///
+    /// Returns `true` on success, or `false` if $A$ is singular or contains non-finite
+    /// pivots.
+    ///
+    /// # Panics
+    /// Panics if `a` is not square.
+    #[must_use]
+    pub fn factor_matrix<S: Data<Elem = f64>>(&mut self, a: &ArrayBase<S, Ix2>) -> bool {
+        let (nrows, ncols) = a.dim();
+        assert_eq!(
+            nrows, ncols,
+            "matrix must be square, got ({nrows}, {ncols})"
+        );
+        self.lu.clear();
+        self.lu.reserve(nrows * nrows);
+        for i in 0..nrows {
+            for j in 0..nrows {
+                self.lu.push(a[(i, j)]);
+            }
+        }
+        self.factor_loaded(nrows)
+    }
+
+    fn factor_loaded(&mut self, n: usize) -> bool {
+        self.pivots.clear();
+        self.pivots.extend(0..n);
+        if n == 0 {
+            self.dim = 0;
+            return true;
+        }
+
+        for k in 0..n {
+            let p = (k..n)
+                .max_by(|&x, &y| {
+                    self.lu[x * n + k]
+                        .abs()
+                        .total_cmp(&self.lu[y * n + k].abs())
+                })
+                .unwrap();
+            let pivot_abs = self.lu[p * n + k].abs();
+            if !pivot_abs.is_finite() || pivot_abs == 0.0 {
+                self.dim = 0;
+                self.lu.clear();
+                self.pivots.clear();
+                return false;
+            }
+            if p != k {
+                for col in 0..n {
+                    self.lu.swap(k * n + col, p * n + col);
+                }
+                self.pivots.swap(k, p);
+            }
+            let pivot = self.lu[k * n + k];
+            for row in k + 1..n {
+                let factor = self.lu[row * n + k] / pivot;
+                self.lu[row * n + k] = factor;
+                for col in k + 1..n {
+                    self.lu[row * n + col] -= factor * self.lu[k * n + col];
+                }
+            }
+        }
+        self.dim = n;
+        true
+    }
+
+    /// Solves $L U x = P b$ in place when the caller has already assembled the permuted
+    /// right-hand side `permuted_rhs[i] = b[self.pivots()[i]]`.
+    ///
+    /// Allocates no heap memory.
+    ///
+    /// # Panics
+    /// Panics if `permuted_rhs.len()` does not match [`Self::dim`].
+    pub fn solve_permuted_in_place(&self, permuted_rhs: &mut [f64]) {
+        let n = self.dim;
+        assert_eq!(
+            permuted_rhs.len(),
+            n,
+            "rhs length {} must match factored dimension {n}",
+            permuted_rhs.len()
+        );
+        if n == 0 {
+            return;
+        }
+        for k in 0..n {
+            let xk = permuted_rhs[k];
+            for row in k + 1..n {
+                permuted_rhs[row] -= self.lu[row * n + k] * xk;
+            }
+        }
+        for k in (0..n).rev() {
+            let mut value = permuted_rhs[k];
+            for col in k + 1..n {
+                value -= self.lu[k * n + col] * permuted_rhs[col];
+            }
+            permuted_rhs[k] = value / self.lu[k * n + k];
+        }
+    }
+
+    /// Solves $A x = b$, writing $x$ into `out` without modifying `rhs`.
+    ///
+    /// Allocates no heap memory.
+    ///
+    /// # Panics
+    /// Panics if `rhs.len()` or `out.len()` does not match [`Self::dim`].
+    pub fn solve_into(&self, rhs: &[f64], out: &mut [f64]) {
+        let n = self.dim;
+        assert_eq!(
+            rhs.len(),
+            n,
+            "rhs length {} must match factored dimension {n}",
+            rhs.len()
+        );
+        assert_eq!(
+            out.len(),
+            n,
+            "out length {} must match factored dimension {n}",
+            out.len()
+        );
+        for (dst, &p) in out.iter_mut().zip(&self.pivots) {
+            *dst = rhs[p];
+        }
+        self.solve_permuted_in_place(out);
+    }
+
+    /// Solves $A x = b$ and returns $x$ as an [`RVector`].
+    ///
+    /// # Panics
+    /// Panics if `rhs.len()` does not match [`Self::dim`].
+    #[must_use]
+    pub fn solve(&self, rhs: &[f64]) -> RVector {
+        let mut out = RVector::zeros(self.dim);
+        self.solve_into(
+            rhs,
+            out.as_slice_mut().expect("fresh RVector is contiguous"),
+        );
+        out
+    }
+}
+
 /// Dense real matrix factorizations, solves, conditioning, and sample
 /// covariance for 2D `ndarray` matrices and views.
 pub trait DenseMatrix {
@@ -949,7 +1168,7 @@ mod tests {
 
     use super::DenseMatrix;
     use super::solve_linear;
-    use super::{FluxTridiagonalSolver, TridiagonalSolver};
+    use super::{FluxTridiagonalSolver, LuFactor, TridiagonalSolver};
     use crate::types::{RMatrix, RVector};
 
     #[test]
@@ -1264,5 +1483,51 @@ mod tests {
         assert!((q[0] - 3.0).abs() < 1e-15);
         assert_eq!(q[1], 0.0);
         assert!((q[2] - 5.0).abs() < 1e-15);
+    }
+
+    #[test]
+    fn lu_factor_solves_multiple_rhs_with_partial_pivoting() {
+        let a = array![[0.0, 2.0, 1.0], [1.0, -2.0, -3.0], [-1.0, 1.0, 2.0]];
+        let mut lu = LuFactor::with_capacity(3);
+        assert!(lu.factor_matrix(&a));
+        assert_eq!(lu.dim(), 3);
+
+        for b in [[-8.0, 0.0, 3.0], [1.0, -4.0, 2.5]] {
+            let x = lu.solve(&b);
+            for i in 0..3 {
+                let lhs: f64 = (0..3).map(|j| a[(i, j)] * x[j]).sum();
+                assert!((lhs - b[i]).abs() < 1e-12);
+            }
+
+            let mut permuted: Vec<f64> = lu.pivots().iter().map(|&p| b[p]).collect();
+            lu.solve_permuted_in_place(&mut permuted);
+            for (&got, &want) in permuted.iter().zip(x.iter()) {
+                assert_eq!(got.to_bits(), want.to_bits());
+            }
+        }
+
+        // Non-contiguous transposed view also factors cleanly.
+        let at = a.t();
+        assert!(lu.factor_matrix(&at));
+        let b = [2.0, -1.0, 5.0];
+        let x = lu.solve(&b);
+        for i in 0..3 {
+            let lhs: f64 = (0..3).map(|j| at[(i, j)] * x[j]).sum();
+            assert!((lhs - b[i]).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn lu_factor_handles_empty_single_and_singular() {
+        let mut lu = LuFactor::new();
+        assert!(lu.factor(0, &[]));
+        let mut empty: [f64; 0] = [];
+        lu.solve_into(&[], &mut empty);
+
+        assert!(lu.factor(1, &[5.0]));
+        assert!((lu.solve(&[12.5])[0] - 2.5).abs() < 1e-15);
+
+        assert!(!lu.factor(2, &[1.0, 2.0, 2.0, 4.0]));
+        assert_eq!(lu.dim(), 0);
     }
 }
