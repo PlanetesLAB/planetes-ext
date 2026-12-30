@@ -761,9 +761,9 @@ pub mod voigt {
     /// ```
     #[must_use]
     pub fn scalar(x: f64, y: f64) -> f64 {
-        if (y < 1.0 && x < 4.0) || (y < 1.8 / (1.0 + x) && x > 4.0) {
+        if (y <= 1.0 && x <= 4.0) || (y < 1.8 / (1.0 + x) && x > 4.0) {
             k1(x, y)
-        } else if y > 1.0 && y <= 2.5 && x <= 4.0 {
+        } else if y <= 2.5 && x <= 4.0 {
             k2(x, y)
         } else {
             k3(x, y)
@@ -778,7 +778,7 @@ pub mod voigt {
 
         #[test]
         fn gaussian_limit_at_zero_damping() {
-            for x in [0.0_f64, 0.5, 1.0, 2.5, 3.5, 6.0] {
+            for x in [0.0_f64, 0.5, 1.0, 2.5, 4.0, 6.0] {
                 let expected = (-x * x).exp();
                 let got = scalar(x, 0.0);
                 assert!(
@@ -790,10 +790,11 @@ pub mod voigt {
 
         #[test]
         fn origin_matches_scaled_erfc_across_all_regimes() {
-            // Exact values of exp(y^2) * erfc(y) across k1 (y < 1), k2 (1 < y <= 2.5), k3 (y > 2.5).
+            // Exact values of exp(y^2) * erfc(y) across k1 (y <= 1), k2 (1 < y <= 2.5), k3 (y > 2.5).
             let cases = [
                 (0.01, 0.988_815_565_065_978),
                 (0.5, 0.615_690_344_192_926),
+                (1.0, 0.427_583_576_155_807),
                 (1.5, 0.321_585_421_692_431),
                 (2.0, 0.255_395_676_310_506),
                 (5.0, 0.110_704_636_708_906),
@@ -805,6 +806,29 @@ pub mod voigt {
                     "y={y}: expected {expected}, got {got}"
                 );
             }
+        }
+
+        #[test]
+        fn regime_boundary_continuity() {
+            // x = 4.0 must stay in k1 for y < 1 rather than dropping to k3.
+            let left = scalar(4.0 - 1e-6, 0.01);
+            let at = scalar(4.0, 0.01);
+            let right = scalar(4.0 + 1e-6, 0.01);
+            let mid = f64::midpoint(left, right);
+            assert!(
+                (at - mid).abs() < 1e-8 * mid,
+                "discontinuity at (4.0, 0.01): left={left}, at={at}, right={right}"
+            );
+
+            // y = 1.0, x = 4.0 must stay in k1 rather than dropping to k3.
+            let below = scalar(4.0, 1.0 - 1e-6);
+            let on = scalar(4.0, 1.0);
+            let above = scalar(4.0, 1.0 + 1e-6);
+            let mid_y = f64::midpoint(below, above);
+            assert!(
+                (on - mid_y).abs() < 1e-5 * mid_y,
+                "discontinuity at (4.0, 1.0): below={below}, on={on}, above={above}"
+            );
         }
 
         #[test]
