@@ -2,6 +2,14 @@
 
 All notable changes to `planetes-ext` are documented in this file.
 
+## [1.17.0] - 2026-12-30
+
+### Added
+
+- **Reusable linear solvers (`linalg`):** Added `TridiagonalSolver` (Thomas algorithm with cached multipliers), `FluxTridiagonalSolver` (conservative tridiagonal solver for mass/flux systems with multi-species and sink variants), and `LuFactor` (reusable partial-pivoting LU factorization with in-place and multi-RHS solves).
+- **Voigt profile (`special::voigt`):** Added `voigt::scalar(x, y)` evaluating the Voigt function $H(x, y)$ across all $(x, y)$ regimes.
+- **3D vector geometry (`types`):** Added `SphericalDirection` and inherent `Vec3` methods `normalized`, `normalize`, `lerp`, `rotated_x`, `rotated_y`, `rotated_z`, `to_spherical_direction`, and `rotated_uz`.
+
 ## [1.16.0] - 2026-12-29
 
 ### Added

@@ -1,6 +1,6 @@
 [package]
 name = "planetes-ext"
-version = "1.16.0"
+version = "1.17.0"
 edition = "2024"
 publish = false
 description = "Useful extensions for types, arrays and other helper functions for PlanetesLAB projects."
