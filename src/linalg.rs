@@ -228,6 +228,307 @@ impl TridiagonalSolver {
     }
 }
 
+/// Reusable cancellation-free Thomas solver for conservative 1D implicit flux-form
+/// diffusion systems:
+///
+/// $$
+/// M_{j}(1 + \alpha_{j})\,\phi_{j}^{n+1} - g_{j-1}(\phi_{j-1}^{n+1} - \phi_{j}^{n+1}) - g_{j}(\phi_{j+1}^{n+1} - \phi_{j}^{n+1}) = Q_{j}^{n},
+/// $$
+///
+/// where $M_{j} \ge 0$ is the carrier mass in cell $j$, $g_{j} \ge 0$ is the
+/// time-integrated conductance $\Delta t\,G_{j}$ across the interface between cells
+/// $j$ and $j + 1$, $\alpha_{j} \ge 0$ is an optional dimensionless linear sink, and
+/// $Q_{j} = M_{j}\phi_{j}$ is the conserved tracer amount.
+///
+/// Elimination tracks $s_{j} = \mathrm{denom}_{j} - g_{j} \ge 0$ directly so no
+/// catastrophic cancellation occurs for stiff conductances or sinks, preserving
+/// non-negativity and total conservation to machine precision.
+#[derive(Debug, Default, Clone)]
+pub struct FluxTridiagonalSolver {
+    upper_factor: Vec<f64>,
+    inv_denom: Vec<f64>,
+}
+
+impl FluxTridiagonalSolver {
+    /// Creates an empty flux-form tridiagonal solver.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates a flux-form tridiagonal solver with preallocated storage for `n` cells.
+    #[must_use]
+    pub fn with_capacity(n: usize) -> Self {
+        Self {
+            upper_factor: Vec::with_capacity(n),
+            inv_denom: Vec::with_capacity(n),
+        }
+    }
+
+    /// Factors the symmetric M-matrix for cell masses `mass` (length $m$), interface
+    /// conductances `conductance` (length at least $m - 1$ for $m > 0$), and optional
+    /// per-cell linear sinks `sink` (length $m$).
+    ///
+    /// # Panics
+    /// Panics if `conductance.len() < mass.len().saturating_sub(1)` or if `sink` is
+    /// `Some` with a length different from `mass.len()`.
+    pub fn factor(&mut self, mass: &[f64], conductance: &[f64], sink: Option<&[f64]>) {
+        let m = mass.len();
+        assert!(
+            conductance.len() >= m.saturating_sub(1),
+            "conductance length {} must be at least {}",
+            conductance.len(),
+            m.saturating_sub(1)
+        );
+        if let Some(a) = sink {
+            assert_eq!(
+                a.len(),
+                m,
+                "sink length {} must match mass length {m}",
+                a.len()
+            );
+        }
+
+        self.upper_factor.clear();
+        self.inv_denom.clear();
+
+        let mut s_prev = 0.0;
+        let mut denom_prev = 0.0;
+        for j in 0..m {
+            let g_lo = if j > 0 { conductance[j - 1] } else { 0.0 };
+            let g_hi = if j + 1 < m { conductance[j] } else { 0.0 };
+            let coupled = if j > 0 && denom_prev > 0.0 {
+                g_lo * (s_prev / denom_prev)
+            } else {
+                0.0
+            };
+            let a = sink.map_or(0.0, |s| s[j]);
+            let s = mass[j] * (1.0 + a) + coupled;
+            let denom = s + g_hi;
+            if denom <= 0.0 {
+                self.inv_denom.push(0.0);
+                self.upper_factor.push(0.0);
+            } else {
+                let inv = 1.0 / denom;
+                self.inv_denom.push(inv);
+                self.upper_factor.push(-g_hi * inv);
+            }
+            s_prev = s;
+            denom_prev = denom;
+        }
+    }
+
+    /// Factors the zero-sink system and solves in place for `n_rhs` tracers stored in
+    /// cell-major layout `q[j * n_rhs + k]`, overwriting `q` with $Q_{j}^{n+1} = M_{j}\phi_{j}^{n+1}$.
+    ///
+    /// # Panics
+    /// Panics if `conductance.len() < mass.len().saturating_sub(1)` or if
+    /// `q.len() != mass.len() * n_rhs`.
+    ///
+    /// # Examples
+    /// ```
+    /// use planetes_ext::linalg::FluxTridiagonalSolver;
+    ///
+    /// let mass = [1.0, 2.0, 1.0];
+    /// let conductance = [0.5, 0.5];
+    /// let mut q = [1.0, 0.0, 0.0];
+    /// let mut solver = FluxTridiagonalSolver::new();
+    /// solver.solve_multi(&mass, &conductance, &mut q, 1);
+    /// assert!((q.iter().sum::<f64>() - 1.0).abs() < 1e-14);
+    /// ```
+    pub fn solve_multi(&mut self, mass: &[f64], conductance: &[f64], q: &mut [f64], n_rhs: usize) {
+        self.factor(mass, conductance, None);
+        self.solve_factored_multi(mass, conductance, q, n_rhs);
+    }
+
+    /// Solves the previously factored zero-sink system for `n_rhs` tracers stored in
+    /// cell-major layout `q[j * n_rhs + k]`, overwriting `q` with $Q_{j}^{n+1} = M_{j}\phi_{j}^{n+1}$.
+    ///
+    /// Allocates no heap memory.
+    ///
+    /// # Panics
+    /// Panics if `mass.len()` does not match the factored size, if
+    /// `conductance.len() < mass.len().saturating_sub(1)`, or if
+    /// `q.len() != mass.len() * n_rhs`.
+    pub fn solve_factored_multi(
+        &self,
+        mass: &[f64],
+        conductance: &[f64],
+        q: &mut [f64],
+        n_rhs: usize,
+    ) {
+        let m = mass.len();
+        assert_eq!(
+            self.inv_denom.len(),
+            m,
+            "mass length {m} must match factored size {}",
+            self.inv_denom.len()
+        );
+        assert!(
+            conductance.len() >= m.saturating_sub(1),
+            "conductance length {} must be at least {}",
+            conductance.len(),
+            m.saturating_sub(1)
+        );
+        assert_eq!(
+            q.len(),
+            m * n_rhs,
+            "q length {} must equal mass.len() * n_rhs ({})",
+            q.len(),
+            m * n_rhs
+        );
+        if m == 0 || n_rhs == 0 {
+            return;
+        }
+
+        let inv0 = self.inv_denom[0];
+        for val in &mut q[..n_rhs] {
+            *val *= inv0;
+        }
+        for j in 1..m {
+            let g_lo = conductance[j - 1];
+            let inv = self.inv_denom[j];
+            let prev_base = (j - 1) * n_rhs;
+            let curr_base = j * n_rhs;
+            if inv == 0.0 {
+                q[curr_base..curr_base + n_rhs].fill(0.0);
+                continue;
+            }
+            for k in 0..n_rhs {
+                let rhs = q[curr_base + k] + g_lo * q[prev_base + k];
+                q[curr_base + k] = rhs * inv;
+            }
+        }
+
+        for j in (0..m - 1).rev() {
+            let cp = self.upper_factor[j];
+            let m_next = mass[j + 1];
+            let curr_base = j * n_rhs;
+            let next_base = (j + 1) * n_rhs;
+            for k in 0..n_rhs {
+                q[curr_base + k] -= cp * q[next_base + k];
+                q[next_base + k] *= m_next;
+            }
+        }
+        let m0 = mass[0];
+        for val in &mut q[..n_rhs] {
+            *val *= m0;
+        }
+    }
+
+    /// Solves the previously factored zero-sink system for a single tracer vector `q`
+    /// in place, overwriting `q` with $Q_{j}^{n+1} = M_{j}\phi_{j}^{n+1}$.
+    ///
+    /// Allocates no heap memory.
+    ///
+    /// # Panics
+    /// Panics if `mass.len()` or `q.len()` does not match the factored size, or if
+    /// `conductance.len() < mass.len().saturating_sub(1)`.
+    pub fn solve_factored_single(&self, mass: &[f64], conductance: &[f64], q: &mut [f64]) {
+        let m = mass.len();
+        assert_eq!(
+            self.inv_denom.len(),
+            m,
+            "mass length {m} must match factored size {}",
+            self.inv_denom.len()
+        );
+        assert!(
+            conductance.len() >= m.saturating_sub(1),
+            "conductance length {} must be at least {}",
+            conductance.len(),
+            m.saturating_sub(1)
+        );
+        assert_eq!(
+            q.len(),
+            m,
+            "q length {} must match mass length {m}",
+            q.len()
+        );
+        if m == 0 {
+            return;
+        }
+
+        q[0] *= self.inv_denom[0];
+        for j in 1..m {
+            let inv = self.inv_denom[j];
+            q[j] = if inv == 0.0 {
+                0.0
+            } else {
+                (q[j] + conductance[j - 1] * q[j - 1]) * inv
+            };
+        }
+        for j in (0..m - 1).rev() {
+            q[j] -= self.upper_factor[j] * q[j + 1];
+            q[j + 1] *= mass[j + 1];
+        }
+        q[0] *= mass[0];
+    }
+
+    /// Factors and solves the single-tracer implicit diffusion system with per-cell
+    /// dimensionless linear sinks `sink` ($\alpha_{j} \ge 0$) in place.
+    ///
+    /// Writes retained amounts $Q_{j}^{n+1} = M_{j}\phi_{j}^{n+1}$ back into `q` and
+    /// removed sink amounts $\Delta Q_{\mathrm{sink}, j} = \alpha_{j} M_{j}\phi_{j}^{n+1}$
+    /// into `q_sink`, preserving $\sum_{j} (Q_{j}^{n+1} + \Delta Q_{\mathrm{sink}, j}) = \sum_{j} Q_{j}^{n}$.
+    ///
+    /// # Panics
+    /// Panics if `sink`, `q`, or `q_sink` does not match `mass.len()`, or if
+    /// `conductance.len() < mass.len().saturating_sub(1)`.
+    pub fn solve_with_sink(
+        &mut self,
+        mass: &[f64],
+        conductance: &[f64],
+        sink: &[f64],
+        q: &mut [f64],
+        q_sink: &mut [f64],
+    ) {
+        let m = mass.len();
+        assert_eq!(
+            q.len(),
+            m,
+            "q length {} must match mass length {m}",
+            q.len()
+        );
+        assert_eq!(
+            q_sink.len(),
+            m,
+            "q_sink length {} must match mass length {m}",
+            q_sink.len()
+        );
+        if m == 0 {
+            return;
+        }
+        self.factor(mass, conductance, Some(sink));
+
+        q[0] *= self.inv_denom[0];
+        for j in 1..m {
+            let inv = self.inv_denom[j];
+            q[j] = if inv == 0.0 {
+                0.0
+            } else {
+                (q[j] + conductance[j - 1] * q[j - 1]) * inv
+            };
+        }
+        for j in (0..m - 1).rev() {
+            q[j] -= self.upper_factor[j] * q[j + 1];
+        }
+        for (((q_val, sink_val), &mj), &aj) in
+            q.iter_mut().zip(q_sink.iter_mut()).zip(mass).zip(sink)
+        {
+            let phi = q_val.max(0.0);
+            let q_tot = mj * (1.0 + aj) * phi;
+            if aj > 0.0 {
+                let inv = 1.0 / (1.0 + aj);
+                *q_val = q_tot * inv;
+                *sink_val = q_tot * (aj * inv);
+            } else {
+                *q_val = q_tot;
+                *sink_val = 0.0;
+            }
+        }
+    }
+}
+
 /// Dense real matrix factorizations, solves, conditioning, and sample
 /// covariance for 2D `ndarray` matrices and views.
 pub trait DenseMatrix {
@@ -647,8 +948,8 @@ mod tests {
     use ndarray::array;
 
     use super::DenseMatrix;
-    use super::TridiagonalSolver;
     use super::solve_linear;
+    use super::{FluxTridiagonalSolver, TridiagonalSolver};
     use crate::types::{RMatrix, RVector};
 
     #[test]
@@ -889,5 +1190,79 @@ mod tests {
         assert!((single[0] - 2.5).abs() < 1e-15);
 
         assert!(!solver.factor(&[0.0, 1.0], &[1.0, 1.0], &[1.0, 0.0]));
+    }
+
+    #[test]
+    fn flux_tridiagonal_preserves_mass_uniformity_and_matches_single() {
+        let mass = [1e-4, 2e-2, 5.0, 100.0, 0.3];
+        let conductance = [0.2, 50.0, 1e4, 0.8];
+        let n_rhs = 2;
+
+        // Tracer 0: localized pulse; tracer 1: uniform concentration phi = 3.5.
+        let mut q = [
+            0.0,
+            3.5 * mass[0],
+            1.25,
+            3.5 * mass[1],
+            0.0,
+            3.5 * mass[2],
+            0.75,
+            3.5 * mass[3],
+            0.0,
+            3.5 * mass[4],
+        ];
+        let mut q_single = [0.0, 1.25, 0.0, 0.75, 0.0];
+
+        let mut solver = FluxTridiagonalSolver::with_capacity(mass.len());
+        solver.solve_multi(&mass, &conductance, &mut q, n_rhs);
+        solver.solve_factored_single(&mass, &conductance, &mut q_single);
+
+        let sum_0: f64 = (0..mass.len()).map(|j| q[j * n_rhs]).sum();
+        assert!((sum_0 - 2.0).abs() < 1e-13);
+
+        for (j, &mj) in mass.iter().enumerate() {
+            assert_eq!(q[j * n_rhs].to_bits(), q_single[j].to_bits());
+            assert!((q[j * n_rhs + 1] - 3.5 * mj).abs() <= 1e-13 * 3.5 * mj);
+        }
+    }
+
+    #[test]
+    fn flux_tridiagonal_sink_conserves_total_across_stiff_regime() {
+        let mass = [1.0, 2.0, 5.0, 3.0];
+        let conductance = [10.0, 1e3, 0.5];
+        let sink = [1e12, 5.0, 0.0, 0.0];
+        let mut q = [0.2, 0.8, 4.0, 1.5];
+        let total_in: f64 = q.iter().sum();
+        let mut q_sink = [0.0; 4];
+
+        let mut solver = FluxTridiagonalSolver::new();
+        solver.solve_with_sink(&mass, &conductance, &sink, &mut q, &mut q_sink);
+
+        let total_out: f64 = q.iter().chain(&q_sink).sum();
+        assert!((total_out - total_in).abs() < 1e-13 * total_in);
+        assert!(q.iter().all(|&v| v >= 0.0));
+        assert!(q_sink.iter().all(|&v| v >= 0.0));
+        assert!(q[0] < 1e-10);
+        assert_eq!(q_sink[2], 0.0);
+        assert_eq!(q_sink[3], 0.0);
+    }
+
+    #[test]
+    fn flux_tridiagonal_handles_empty_single_and_zero_mass() {
+        let mut solver = FluxTridiagonalSolver::new();
+        let mut empty: [f64; 0] = [];
+        solver.solve_multi(&[], &[], &mut empty, 2);
+
+        let mut one = [4.2];
+        solver.solve_multi(&[2.0], &[], &mut one, 1);
+        assert!((one[0] - 4.2).abs() < 1e-15);
+
+        let mass = [1.0, 0.0, 2.0];
+        let conductance = [0.0, 0.0];
+        let mut q = [3.0, 0.0, 5.0];
+        solver.solve_multi(&mass, &conductance, &mut q, 1);
+        assert!((q[0] - 3.0).abs() < 1e-15);
+        assert_eq!(q[1], 0.0);
+        assert!((q[2] - 5.0).abs() < 1e-15);
     }
 }
