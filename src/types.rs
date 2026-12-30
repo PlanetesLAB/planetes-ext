@@ -88,6 +88,17 @@ pub type CMatrix = Array2<Complex<f64>>;
 /// A 3-dimensional array (tensor) of complex ([f64]) numbers.
 pub type CTensor = Array3<Complex<f64>>;
 
+/// Direction cosines and sines $(\cos\theta, \sin\theta, \cos\phi, \sin\phi)$ of a
+/// unit vector in spherical coordinates.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct SphericalDirection {
+    pub cos_theta: f64,
+    pub sin_theta: f64,
+    pub cos_phi: f64,
+    pub sin_phi: f64,
+}
+
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Vec3 {
@@ -173,6 +184,134 @@ impl Vec3 {
             y: self.z * other.x - self.x * other.z,
             z: self.x * other.y - self.y * other.x,
         }
+    }
+
+    /// Returns the unit vector along `self`, or `None` if $\|v\| < 10^{-50}$.
+    ///
+    /// # Examples
+    /// ```
+    /// use planetes_ext::types::Vec3;
+    ///
+    /// let u = Vec3::new(3.0, 4.0, 0.0).normalized().unwrap();
+    /// assert!((u.x - 0.6).abs() < 1e-15);
+    /// assert!((u.y - 0.8).abs() < 1e-15);
+    /// assert!(Vec3::zero().normalized().is_none());
+    /// ```
+    #[must_use]
+    #[inline]
+    pub fn normalized(self) -> Option<Self> {
+        let norm = self.norm();
+        if norm < 1e-50 {
+            return None;
+        }
+        Some(Self {
+            x: self.x / norm,
+            y: self.y / norm,
+            z: self.z / norm,
+        })
+    }
+
+    /// Normalizes `self` in place to unit length.
+    ///
+    /// Returns `true` on success, or `false` without modifying `self` if $\|v\| < 10^{-50}$.
+    #[must_use]
+    #[inline]
+    pub fn normalize(&mut self) -> bool {
+        let Some(unit) = self.normalized() else {
+            return false;
+        };
+        *self = unit;
+        true
+    }
+
+    /// Linearly interpolates between `self` ($t = 0$) and `other` ($t = 1$).
+    #[must_use]
+    #[inline]
+    pub fn lerp(self, other: Self, t: f64) -> Self {
+        Self {
+            x: self.x + (other.x - self.x) * t,
+            y: self.y + (other.y - self.y) * t,
+            z: self.z + (other.z - self.z) * t,
+        }
+    }
+
+    /// Rotates `self` about the $x$-axis by an angle with cosine `cos_angle` and sine
+    /// `sin_angle`.
+    #[must_use]
+    #[inline]
+    pub fn rotated_x(self, cos_angle: f64, sin_angle: f64) -> Self {
+        Self {
+            x: self.x,
+            y: self.y * cos_angle - self.z * sin_angle,
+            z: self.y * sin_angle + self.z * cos_angle,
+        }
+    }
+
+    /// Rotates `self` about the $y$-axis by an angle with cosine `cos_angle` and sine
+    /// `sin_angle`.
+    #[must_use]
+    #[inline]
+    pub fn rotated_y(self, cos_angle: f64, sin_angle: f64) -> Self {
+        Self {
+            x: self.x * cos_angle + self.z * sin_angle,
+            y: self.y,
+            z: -self.x * sin_angle + self.z * cos_angle,
+        }
+    }
+
+    /// Rotates `self` about the $z$-axis by an angle with cosine `cos_angle` and sine
+    /// `sin_angle`.
+    #[must_use]
+    #[inline]
+    pub fn rotated_z(self, cos_angle: f64, sin_angle: f64) -> Self {
+        Self {
+            x: self.x * cos_angle - self.y * sin_angle,
+            y: self.x * sin_angle + self.y * cos_angle,
+            z: self.z,
+        }
+    }
+
+    /// Direction cosines and sines $(\cos\theta, \sin\theta, \cos\phi, \sin\phi)$ of a
+    /// unit vector `self` in spherical coordinates.
+    #[must_use]
+    #[inline]
+    pub fn to_spherical_direction(&self) -> SphericalDirection {
+        let cos_theta = self.z;
+        let sin_theta = (1.0 - self.z.powi(2)).max(0.0).sqrt();
+        let (cos_phi, sin_phi) = if sin_theta > 0.0 {
+            (self.x / sin_theta, self.y / sin_theta)
+        } else {
+            (0.0, 1.0)
+        };
+        SphericalDirection {
+            cos_theta,
+            sin_theta,
+            cos_phi,
+            sin_phi,
+        }
+    }
+
+    /// Rotates `self` from the reference frame whose $+z$-axis is $(0, 0, 1)$ into the
+    /// frame whose $+z$-axis aligns with the unit vector `new_uz`, applying
+    /// $R_{z}(\phi)\,R_{y}(\theta)$ where $(\theta, \phi)$ are the spherical angles of
+    /// `new_uz`.
+    ///
+    /// # Examples
+    /// ```
+    /// use planetes_ext::types::Vec3;
+    ///
+    /// let axis = Vec3::new(0.0, 1.0, 0.0);
+    /// let rotated = Vec3::new(0.0, 0.0, 1.0).rotated_uz(axis);
+    /// assert!(rotated.x.abs() < 1e-15);
+    /// assert!((rotated.y - 1.0).abs() < 1e-15);
+    /// assert!(rotated.z.abs() < 1e-15);
+    /// ```
+    #[must_use]
+    #[inline]
+    pub fn rotated_uz(self, new_uz: Self) -> Self {
+        let d = new_uz.to_spherical_direction();
+        self.rotated_y(d.cos_theta, d.sin_theta)
+            .rotated_z(d.cos_phi, d.sin_phi)
     }
 }
 
@@ -306,5 +445,61 @@ impl Neg for Vec3 {
             y: -self.y,
             z: -self.z,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f64::consts::FRAC_PI_2;
+
+    use super::Vec3;
+
+    #[test]
+    fn normalize_and_lerp() {
+        let mut v = Vec3::new(2.0, -3.0, 6.0);
+        assert!(v.normalize());
+        assert!((v.norm() - 1.0).abs() < 1e-15);
+        assert!((v.x - 2.0 / 7.0).abs() < 1e-15);
+
+        let mut tiny = Vec3::new(1e-60, 0.0, 0.0);
+        assert!(!tiny.normalize());
+        assert_eq!(tiny.x, 1e-60);
+
+        let mid = Vec3::new(1.0, 2.0, 3.0).lerp(Vec3::new(5.0, -2.0, 7.0), 0.25);
+        assert!((mid.x - 2.0).abs() < 1e-15);
+        assert!((mid.y - 1.0).abs() < 1e-15);
+        assert!((mid.z - 4.0).abs() < 1e-15);
+    }
+
+    #[test]
+    fn axis_rotations_and_local_frame_transform() {
+        let (c, s) = (FRAC_PI_2.cos(), FRAC_PI_2.sin());
+
+        let rx = Vec3::new(0.0, 1.0, 0.0).rotated_x(c, s);
+        assert!((rx.z - 1.0).abs() < 1e-15);
+
+        let ry = Vec3::new(0.0, 0.0, 1.0).rotated_y(c, s);
+        assert!((ry.x - 1.0).abs() < 1e-15);
+
+        let rz = Vec3::new(1.0, 0.0, 0.0).rotated_z(c, s);
+        assert!((rz.y - 1.0).abs() < 1e-15);
+
+        // Rotating +z onto an arbitrary unit axis returns that axis, and rotating an
+        // arbitrary vector preserves its dot product with +z.
+        let axis = Vec3::new(0.3, -0.5, 0.8).normalized().unwrap();
+        let aligned = Vec3::new(0.0, 0.0, 1.0).rotated_uz(axis);
+        assert!((aligned.x - axis.x).abs() < 1e-14);
+        assert!((aligned.y - axis.y).abs() < 1e-14);
+        assert!((aligned.z - axis.z).abs() < 1e-14);
+
+        let local = Vec3::new(0.2, 0.6, -0.7).normalized().unwrap();
+        let global = local.rotated_uz(axis);
+        assert!((global.norm() - 1.0).abs() < 1e-14);
+        assert!((global.dot(&axis) - local.z).abs() < 1e-14);
+
+        // Pole fallback (sin_theta == 0) stays unit length and maps +z to ±z.
+        let south = Vec3::new(0.0, 0.0, -1.0);
+        let mapped = Vec3::new(0.0, 0.0, 1.0).rotated_uz(south);
+        assert!((mapped.z + 1.0).abs() < 1e-15);
     }
 }
