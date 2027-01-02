@@ -5,8 +5,14 @@
 
 mod arrays;
 mod interp;
+#[cfg(feature = "ndarray")]
+mod linalg;
+mod physics;
 #[cfg(feature = "time")]
 mod progress;
+#[cfg(feature = "ndarray")]
+mod quadrature;
+mod special;
 mod text;
 mod time;
 mod types;

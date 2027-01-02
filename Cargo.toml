@@ -7,6 +7,11 @@ description = "Useful extensions for types, arrays and other helper functions fo
 license = "MIT"
 repository = "https://github.com/PlanetesLAB/planetes-ext"
 documentation = "https://docs.planeteslab.org/planetes-ext/"
+autotests = false
+
+[[test]]
+name = "planetes_ext"
+path = "tests/main.rs"
 
 [dependencies]
 codata = "0.2.2"
